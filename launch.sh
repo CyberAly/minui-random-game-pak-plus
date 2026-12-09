@@ -26,6 +26,7 @@ if [ "$DEVICE" = "rgsp" ]; then
 fi
 
 ROM_LIST="/tmp/random_game_roms_$$.txt"
+CONSOLE_LIST="/tmp/random_game_consoles_$$.txt"
 SHUFFLE_LIST="/tmp/random_game_shuffle_$$.txt"
 MENU_INPUT="/tmp/random_game_menu_in_$$.txt"
 MENU_OUTPUT="/tmp/random_game_menu_out_$$.txt"
@@ -39,6 +40,7 @@ RA_DISPLAY=""
 RA_STATUS=""
 RA_TOTAL=0
 RA_HAS_ACHIEVEMENTS=0
+FILTER_CONSOLE=""
 FILTER_RA_ONLY=0
 
 is_nextui() {
@@ -381,6 +383,9 @@ show_message() {
 
 active_filter_count() {
     count=0
+    if [ -n "$FILTER_CONSOLE" ]; then
+        count=$((count + 1))
+    fi
     if [ "$FILTER_RA_ONLY" -eq 1 ]; then
         count=$((count + 1))
     fi
@@ -392,15 +397,97 @@ has_active_filters() {
 }
 
 clear_all_filters() {
+    FILTER_CONSOLE=""
     FILTER_RA_ONLY=0
 }
 
-# Hook for future static/metadata filters (console, genre, hidden games, etc.)
+build_console_list() {
+    rom_list="$1"
+    out_file="$2"
+    roms_prefix="$SDCARD_PATH/Roms/"
+
+    awk -v prefix="$roms_prefix" '
+    {
+        path = $0
+        if (index(path, prefix) == 1) {
+            rel = substr(path, length(prefix) + 1)
+            slash = index(rel, "/")
+            folder = (slash > 0) ? substr(rel, 1, slash - 1) : rel
+            rest = folder
+            tag = ""
+            while (match(rest, /\([^)]*\)/)) {
+                tag = substr(rest, RSTART + 1, RLENGTH - 2)
+                rest = substr(rest, RSTART + RLENGTH)
+            }
+            if (tag != "" && !seen[tag]++) {
+                print tag
+            }
+        }
+    }' "$rom_list" | sort >"$out_file"
+}
+
+get_console_option_index() {
+    target="$1"
+    if [ -z "$target" ] || [ ! -f "$CONSOLE_LIST" ]; then
+        echo "0"
+        return 0
+    fi
+    idx="$(awk -v t="$target" '$0 == t { print NR; exit }' "$CONSOLE_LIST")"
+    if [ -n "$idx" ]; then
+        echo "$idx"
+    else
+        echo "0"
+    fi
+}
+
+get_console_at_option_index() {
+    idx="$1"
+    if [ -z "$idx" ] || [ "$idx" -le 0 ] 2>/dev/null || [ ! -f "$CONSOLE_LIST" ]; then
+        echo ""
+        return 0
+    fi
+    sed -n "${idx}p;${idx}q" "$CONSOLE_LIST"
+}
+
+json_escape() {
+    printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g'
+}
+
+read_state_selected_index() {
+    state_file="$1"
+    target_name="$2"
+
+    awk -v target="$target_name" '
+    {
+        s = $0
+        gsub(/[{},]/, "\n", s)
+        n = split(s, parts, "\n")
+        for (i = 1; i <= n; i++) {
+            p = parts[i]
+            if (match(p, /"name"[[:space:]]*:[[:space:]]*"[^"]*"/)) {
+                seg = substr(p, RSTART, RLENGTH)
+                sub(/^"name"[[:space:]]*:[[:space:]]*"/, "", seg)
+                sub(/"$/, "", seg)
+                cur_name = seg
+            } else if (cur_name == target && match(p, /"selected"[[:space:]]*:[[:space:]]*[0-9]+/)) {
+                seg = substr(p, RSTART, RLENGTH)
+                sub(/^"selected"[[:space:]]*:[[:space:]]*/, "", seg)
+                print seg
+                exit
+            }
+        }
+    }' "$state_file"
+}
+
+# Hook for static/metadata filters (console, genre, hidden games, etc.)
 # evaluated before running heavier lookups such as RetroAchievements hashing/API calls.
 rom_matches_static_filters() {
     _cand_file="$1"
     _cand_emu_folder="$2"
     _cand_emu_name="$3"
+    if [ -n "$FILTER_CONSOLE" ] && [ "$_cand_emu_name" != "$FILTER_CONSOLE" ]; then
+        return 1
+    fi
     return 0
 }
 
@@ -409,9 +496,25 @@ build_shuffled_rom_list() {
     prev_file="$2"
     seed="$3"
     out_file="$4"
+    console_filter="${5:-}"
+    roms_prefix="$SDCARD_PATH/Roms/"
 
-    awk -v prev="$prev_file" -v seed="$seed" '
+    awk -v prev="$prev_file" -v seed="$seed" -v cfilter="$console_filter" -v prefix="$roms_prefix" '
     {
+        if (cfilter != "") {
+            path = $0
+            if (index(path, prefix) != 1) next
+            rel = substr(path, length(prefix) + 1)
+            slash = index(rel, "/")
+            folder = (slash > 0) ? substr(rel, 1, slash - 1) : rel
+            rest = folder
+            tag = ""
+            while (match(rest, /\([^)]*\)/)) {
+                tag = substr(rest, RSTART + 1, RLENGTH - 2)
+                rest = substr(rest, RSTART + RLENGTH)
+            }
+            if (tag != cfilter) next
+        }
         lines[++n] = $0
     }
     END {
@@ -506,49 +609,102 @@ run_menu() {
         --disable-auto-sleep
 }
 
-show_filters_menu() {
-    while true; do
-        : >"$MENU_INPUT"
-        if [ "$FILTER_RA_ONLY" -eq 1 ]; then
-            printf '%s\n' "Games with RetroAchievements: On" >>"$MENU_INPUT"
-        else
-            printf '%s\n' "Games with RetroAchievements: Off" >>"$MENU_INPUT"
-        fi
-        # Future filters (console, genre, etc.) can be appended here.
-        if has_active_filters; then
-            printf '%s\n' "Clear All Filters" >>"$MENU_INPUT"
-        fi
+write_filters_menu_json() {
+    draft_console="$1"
+    draft_ra="$2"
+    out_json="$3"
 
-        run_menu "Filters" "$MENU_INPUT" "$MENU_OUTPUT"
+    console_idx="$(get_console_option_index "$draft_console")"
+    ra_idx="0"
+    if [ "$draft_ra" -eq 1 ]; then
+        ra_idx="1"
+    fi
+
+    {
+        printf '{\n'
+        printf '  "selected": 0,\n'
+        printf '  "items": [\n'
+        printf '    {\n'
+        printf '      "name": "Console",\n'
+        printf '      "selected": %s,\n' "$console_idx"
+        printf '      "options": ["Any"'
+        if [ -f "$CONSOLE_LIST" ]; then
+            while IFS= read -r ctag; do
+                [ -n "$ctag" ] || continue
+                printf ', "%s"' "$(json_escape "$ctag")"
+            done <"$CONSOLE_LIST"
+        fi
+        printf '],\n'
+        printf '      "features": { "draw_arrows": true }\n'
+        printf '    }'
+        if [ "$RA_ENABLED" -eq 1 ]; then
+            printf ',\n'
+            printf '    {\n'
+            printf '      "name": "RetroAchievements",\n'
+            printf '      "selected": %s,\n' "$ra_idx"
+            printf '      "options": ["Any", "Required"],\n'
+            printf '      "features": { "draw_arrows": true }\n'
+            printf '    }'
+        fi
+        # Future filter types (genre, etc.) can be appended here as option items.
+        printf '\n  ]\n'
+        printf '}\n'
+    } >"$out_json"
+}
+
+run_filters_menu() {
+    menu_file="$1"
+    out_file="$2"
+
+    : >"$out_file"
+    stop_presenter
+
+    "$LIST_BIN" \
+        --file "$menu_file" \
+        --format json \
+        --title "Filters" \
+        --write-location "$out_file" \
+        --write-value state \
+        --always-show-confirm \
+        --confirm-button A --confirm-text "SEARCH" \
+        --cancel-button B --cancel-text "BACK" \
+        --action-button Y --action-text "RESET" \
+        --scroll-method pong \
+        --disable-auto-sleep
+}
+
+show_filters_menu() {
+    draft_console="$FILTER_CONSOLE"
+    draft_ra="$FILTER_RA_ONLY"
+
+    while true; do
+        write_filters_menu_json "$draft_console" "$draft_ra" "$MENU_INPUT"
+
+        run_filters_menu "$MENU_INPUT" "$MENU_OUTPUT"
         menu_rc=$?
 
         case "$menu_rc" in
             0)
-                selection="$(tr -d '\r\n' <"$MENU_OUTPUT")"
-                case "$selection" in
-                    "Games with RetroAchievements: Off")
-                        if [ "$RA_ENABLED" -ne 1 ]; then
-                            if ! is_nextui; then
-                                show_message "RetroAchievements requires NextUI." 2
-                            elif ! command -v ra-helper >/dev/null 2>&1; then
-                                show_message "ra-helper not found." 2
-                            else
-                                show_message "RetroAchievements is not enabled\nor credentials are invalid." 2
-                            fi
-                            continue
-                        fi
+                sel_console_idx="$(read_state_selected_index "$MENU_OUTPUT" "Console")"
+                FILTER_CONSOLE="$(get_console_at_option_index "${sel_console_idx:-0}")"
+
+                if [ "$RA_ENABLED" -eq 1 ]; then
+                    sel_ra_idx="$(read_state_selected_index "$MENU_OUTPUT" "RetroAchievements")"
+                    if [ "$sel_ra_idx" = "1" ]; then
                         FILTER_RA_ONLY=1
-                        return 0
-                        ;;
-                    "Games with RetroAchievements: On")
+                    else
                         FILTER_RA_ONLY=0
-                        return 0
-                        ;;
-                    "Clear All Filters")
-                        clear_all_filters
-                        return 0
-                        ;;
-                esac
+                    fi
+                else
+                    FILTER_RA_ONLY=0
+                fi
+                return 0
+                ;;
+            4)
+                # Y (RESET): reset draft selections back to Any and redraw Filters
+                draft_console=""
+                draft_ra=0
+                continue
                 ;;
             2)
                 return 2
@@ -642,15 +798,19 @@ roll_random_game() {
     fi
 
     SAVED_RA_DISPLAY="$RA_DISPLAY"
-    if [ "$FILTER_RA_ONLY" -eq 1 ]; then
+    if [ -n "$FILTER_CONSOLE" ] && [ "$FILTER_RA_ONLY" -eq 1 ]; then
+        show_message "Finding a ${FILTER_CONSOLE} game with RetroAchievements..."
+    elif [ "$FILTER_RA_ONLY" -eq 1 ]; then
         show_message "Finding a game with RetroAchievements..."
+    elif [ -n "$FILTER_CONSOLE" ]; then
+        show_message "Finding a random ${FILTER_CONSOLE} game..."
     else
         show_message "Finding a matching game..."
     fi
 
     ROLL_COUNTER=$((ROLL_COUNTER + 1))
     SHUFFLE_SEED="$(get_random_number "$ROLL_COUNTER")"
-    build_shuffled_rom_list "$ROM_LIST" "$FILE" "$SHUFFLE_SEED" "$SHUFFLE_LIST"
+    build_shuffled_rom_list "$ROM_LIST" "$FILE" "$SHUFFLE_SEED" "$SHUFFLE_LIST" "$FILTER_CONSOLE"
 
     FOUND=0
     CONSECUTIVE_WIFI_FAILS=0
@@ -710,13 +870,25 @@ roll_random_game() {
     if [ "$AUTH_FAILED" -eq 1 ]; then
         FILTER_RA_ONLY=0
         RA_DISPLAY=""
-        show_message "RetroAchievements login invalid.\nFilter disabled." 3
+        show_message "RetroAchievements login invalid.\nRA filter disabled." 3
     elif [ "$FILTER_RA_ONLY" -eq 1 ] && [ "$SAW_WIFI_REQUIRED" -eq 1 ]; then
         FILTER_RA_ONLY=0
-        show_message "No cached games with RetroAchievements found.\nConnect to Wi-Fi and try again." 3
+        if [ -n "$FILTER_CONSOLE" ]; then
+            show_message "No cached ${FILTER_CONSOLE} games with\nRetroAchievements found.\nConnect to Wi-Fi and try again." 3
+        else
+            show_message "No cached games with RetroAchievements found.\nConnect to Wi-Fi and try again." 3
+        fi
     elif [ "$FILTER_RA_ONLY" -eq 1 ]; then
         FILTER_RA_ONLY=0
-        show_message "No games with RetroAchievements found." 3
+        if [ -n "$FILTER_CONSOLE" ]; then
+            show_message "No ${FILTER_CONSOLE} games with\nRetroAchievements found." 3
+        else
+            show_message "No games with RetroAchievements found." 3
+        fi
+    elif [ -n "$FILTER_CONSOLE" ]; then
+        missing_console="$FILTER_CONSOLE"
+        FILTER_CONSOLE=""
+        show_message "No ${missing_console} games found." 3
     else
         clear_all_filters
         show_message "No games matched your active filters." 3
@@ -725,7 +897,7 @@ roll_random_game() {
 }
 
 cleanup() {
-    rm -f /tmp/stay_awake "$ROM_LIST" "$SHUFFLE_LIST" "$MENU_INPUT" "$MENU_OUTPUT"
+    rm -f /tmp/stay_awake "$ROM_LIST" "$CONSOLE_LIST" "$SHUFFLE_LIST" "$MENU_INPUT" "$MENU_OUTPUT"
     stop_presenter
     killall minui-list minui-list-nextui >/dev/null 2>&1 || true
 }
@@ -767,6 +939,8 @@ main() {
         show_message "Could not find any games." 2
         return 1
     fi
+
+    build_console_list "$ROM_LIST" "$CONSOLE_LIST"
 
     FILE=""
     EMU_FOLDER=""
@@ -828,7 +1002,7 @@ main() {
         esac
     done
 
-    rm -f /tmp/stay_awake "$ROM_LIST" "$SHUFFLE_LIST" "$MENU_INPUT" "$MENU_OUTPUT"
+    rm -f /tmp/stay_awake "$ROM_LIST" "$CONSOLE_LIST" "$SHUFFLE_LIST" "$MENU_INPUT" "$MENU_OUTPUT"
 
     add_game_to_recents "$FILE" "$ROM_ALIAS"
     stop_presenter

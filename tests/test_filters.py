@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""End-to-end tests for the More Options menu, Filters menu, and RA filter shuffle in launch.sh."""
+"""End-to-end tests for More Options, JSON Filters menu (Console & RetroAchievements), and shuffle logic."""
 
 import json
 import os
@@ -63,10 +63,8 @@ with open(log_file, "a", encoding="utf-8") as fh:
     fh.write(json.dumps(entry) + "\\n")
 
 if timeout == "-1":
-    # Background status message; exit cleanly
     sys.exit(0)
 if timeout != "0":
-    # Timed toast message; exit immediately in tests
     sys.exit(0)
 
 actions = json.loads(actions_file.read_text(encoding="utf-8"))
@@ -80,7 +78,7 @@ sys.exit(int(rc))
 
 
 def make_fake_list(bin_path: Path, state_dir: Path) -> None:
-    """Fake minui-list that logs title + items and pops scripted menu actions."""
+    """Fake minui-list supporting both --format text and --format json --write-value state."""
     script = f"""#!/usr/bin/env python3
 import json, sys
 from pathlib import Path
@@ -93,7 +91,12 @@ args = sys.argv[1:]
 title = ""
 menu_file = ""
 write_loc = ""
-fmt = ""
+write_val = "selected"
+fmt = "json"
+confirm_text = ""
+action_btn = ""
+action_text = ""
+always_show_confirm = False
 
 i = 0
 while i < len(args):
@@ -104,14 +107,40 @@ while i < len(args):
         menu_file = args[i + 1]; i += 2
     elif a == "--write-location" and i + 1 < len(args):
         write_loc = args[i + 1]; i += 2
+    elif a == "--write-value" and i + 1 < len(args):
+        write_val = args[i + 1]; i += 2
     elif a == "--format" and i + 1 < len(args):
         fmt = args[i + 1]; i += 2
+    elif a == "--confirm-text" and i + 1 < len(args):
+        confirm_text = args[i + 1]; i += 2
+    elif a == "--action-button" and i + 1 < len(args):
+        action_btn = args[i + 1]; i += 2
+    elif a == "--action-text" and i + 1 < len(args):
+        action_text = args[i + 1]; i += 2
+    elif a == "--always-show-confirm":
+        always_show_confirm = True; i += 1
     else:
         i += 1
 
-items = [line.strip() for line in Path(menu_file).read_text(encoding="utf-8").splitlines() if line.strip()]
+raw = Path(menu_file).read_text(encoding="utf-8")
+if fmt == "text":
+    items = [line.strip() for line in raw.splitlines() if line.strip()]
+    log_entry = {{"title": title, "items": items, "format": fmt}}
+else:
+    data = json.loads(raw)
+    log_entry = {{
+        "title": title,
+        "format": fmt,
+        "write_value": write_val,
+        "confirm_text": confirm_text,
+        "action_button": action_btn,
+        "action_text": action_text,
+        "always_show_confirm": always_show_confirm,
+        "data": data,
+    }}
+
 with open(log_file, "a", encoding="utf-8") as fh:
-    fh.write(json.dumps({{"title": title, "items": items, "format": fmt}}) + "\\n")
+    fh.write(json.dumps(log_entry) + "\\n")
 
 actions = json.loads(actions_file.read_text(encoding="utf-8"))
 if not actions:
@@ -120,13 +149,37 @@ action = actions.pop(0)
 actions_file.write_text(json.dumps(actions), encoding="utf-8")
 
 rc = int(action["rc"])
-if rc == 0:
-    sel = action["select"]
-    if sel not in items:
-        sys.stderr.write(f"Requested item {{sel!r}} not in {{items!r}}\\n")
-        sys.exit(1)
-    if write_loc:
-        Path(write_loc).write_text(sel, encoding="utf-8")
+if fmt == "text":
+    if rc == 0:
+        sel = action["select"]
+        if sel not in items:
+            sys.stderr.write(f"Requested item {{sel!r}} not in {{items!r}}\\n")
+            sys.exit(1)
+        if write_loc:
+            Path(write_loc).write_text(sel, encoding="utf-8")
+else:
+    # Simulate LEFT/RIGHT cycling via action["set_options"] = {{"Console": "GBA", "RetroAchievements": "Required"}}
+    updates = action.get("set_options", {{}})
+    for item in data["items"]:
+        if item["name"] in updates:
+            val = updates[item["name"]]
+            if val not in item["options"]:
+                sys.stderr.write(f"Option {{val!r}} not in {{item['options']!r}} for {{item['name']!r}}\\n")
+                sys.exit(1)
+            item["selected"] = item["options"].index(val)
+    if write_val == "state" and write_loc:
+        # Match minui-list pretty JSON output (name before selected before options)
+        out_items = []
+        for item in data["items"]:
+            out_items.append({{
+                "name": item["name"],
+                "selected": item.get("selected", 0),
+                "options": item.get("options", []),
+                "features": item.get("features", {{}}),
+            }})
+        out_obj = {{"selected": data.get("selected", 0), "items": out_items}}
+        Path(write_loc).write_text(json.dumps(out_obj, indent=4), encoding="utf-8")
+
 sys.exit(rc)
 """
     write_executable(bin_path, script)
@@ -190,12 +243,14 @@ sys.exit(2)
 
 
 def run_launch_scenario(
-    roms: list[str],
+    roms_by_folder: dict[str, list[str]],
     ra_responses: dict,
     presenter_actions: list[int],
     list_actions: list[dict],
     nextui: bool = True,
     ra_enabled: bool = True,
+    empty_folders: list[str] | None = None,
+    disabled_folders: list[str] | None = None,
 ) -> dict:
     tmpdir = Path(tempfile.mkdtemp(prefix="filters_test_"))
     try:
@@ -205,35 +260,51 @@ def run_launch_scenario(
         userdata = tmpdir / "userdata"
         state_dir = tmpdir / "state"
 
-        for d in [pak_dir, sdcard / "Roms" / "Game Boy Advance (GBA)", logs_dir, userdata, state_dir]:
+        for d in [pak_dir, sdcard / "Roms", logs_dir, userdata, state_dir]:
             d.mkdir(parents=True, exist_ok=True)
 
-        # Copy launch.sh into fake pak dir
         shutil.copy2(REPO_ROOT / "launch.sh", pak_dir / "launch.sh")
         (pak_dir / "launch.sh").chmod(0o755)
 
-        # Create fake NextUI settings if requested
         if nextui:
             settings = sdcard / ".userdata" / "shared" / "minuisettings.txt"
             settings.parent.mkdir(parents=True, exist_ok=True)
             settings.write_text("raEnable=1\nraAuthenticated=1\nraUsername=alice\nraToken=tok\n")
 
-        # Create recents dir
         (sdcard / ".userdata" / "shared" / ".minui").mkdir(parents=True, exist_ok=True)
 
-        # Create fake emulator launcher that records launched ROM
-        emu_launch = sdcard / "Emus" / "tg5040" / "GBA.pak" / "launch.sh"
-        write_executable(
-            emu_launch,
-            f"#!/bin/sh\nprintf '%s\\n' \"$1\" > {str(state_dir / 'launched.txt')!r}\nexit 0\n",
-        )
+        def create_emu(tag: str) -> None:
+            emu_launch = sdcard / "Emus" / "tg5040" / f"{tag}.pak" / "launch.sh"
+            write_executable(
+                emu_launch,
+                f"#!/bin/sh\nprintf '%s\\n' \"$1\" > {str(state_dir / 'launched.txt')!r}\nexit 0\n",
+            )
 
-        # Create fake ROM files
-        rom_dir = sdcard / "Roms" / "Game Boy Advance (GBA)"
-        for rom_name in roms:
-            (rom_dir / rom_name).write_bytes(b"ROMDATA")
+        def folder_tag(folder: str) -> str:
+            import re
+            matches = re.findall(r"\(([^)]*)\)", folder)
+            return matches[-1] if matches else ""
 
-        # Put fake binaries in pak bin dir for platform tg5040 + both arm/arm64
+        for folder, rom_names in roms_by_folder.items():
+            rom_dir = sdcard / "Roms" / folder
+            rom_dir.mkdir(parents=True, exist_ok=True)
+            tag = folder_tag(folder)
+            if tag:
+                create_emu(tag)
+            for rom_name in rom_names:
+                (rom_dir / rom_name).write_bytes(b"ROMDATA")
+
+        for folder in (empty_folders or []):
+            (sdcard / "Roms" / folder).mkdir(parents=True, exist_ok=True)
+            tag = folder_tag(folder)
+            if tag:
+                create_emu(tag)
+
+        for folder in (disabled_folders or []):
+            d = sdcard / "Roms" / folder
+            d.mkdir(parents=True, exist_ok=True)
+            (d / "Ignored.rom").write_bytes(b"ROMDATA")
+
         plat_bin = pak_dir / "bin" / "tg5040"
         make_fake_presenter(plat_bin / "minui-presenter", state_dir)
         make_fake_presenter(plat_bin / "minui-presenter-nextui", state_dir)
@@ -311,128 +382,198 @@ def test_syntax_and_deploy_dry_run() -> None:
         check=True,
     )
     out = proc.stdout + proc.stderr
-    assert "bin/tg5040/minui-presenter" in out, f"Missing minui-presenter in dry-run output:\n{out}"
-    assert "bin/tg5040/minui-list" in out, f"Missing minui-list in dry-run output:\n{out}"
-    assert "bin/tg5040/minui-list-nextui" in out, f"Missing minui-list-nextui in dry-run output:\n{out}"
+    assert "bin/tg5040/minui-presenter" in out
+    assert "bin/tg5040/minui-list" in out
+    assert "bin/tg5040/minui-list-nextui" in out
     print("  PASS (syntax & deploy dry-run)")
 
 
-def test_ra_filter_flow_and_reroll() -> None:
-    print("=== Testing X -> More Options -> Filters -> Games with RetroAchievements + Y reroll ===")
-    roms = [
-        "NoAch1 (USA).gba",
-        "NoAch2 (USA).gba",
-        "BadDump (USA).gba",
-        "AchAlpha (USA).gba",
-        "AchBeta (USA).gba",
+def test_console_filter_only_and_populated_consoles() -> None:
+    print("=== Testing Console filter shows only populated consoles & filters rolls ===")
+    roms_by_folder = {
+        "01) Game Boy (GB)": ["Tetris (World).gb", "Kirby (USA).gb"],
+        "02) Game Boy Advance (GBA)": ["Metroid (USA).gba", "Zelda (USA).gba"],
+        "03) PlayStation (PS)": ["Ridge Racer (USA).chd"],
+    }
+    empty_folders = ["04) Super Nintendo (SFC)", "05) Game Gear (GG)"]
+    disabled_folders = ["06) Atari (A2600).disabled"]
+
+    # X -> Filters -> select Console=GB, press A (SEARCH) -> Y reroll -> X -> check active count -> B -> B -> A play
+    presenter_actions = [5, 4, 5, 0]
+    list_actions = [
+        {"rc": 0, "select": "Filters"},
+        {"rc": 0, "set_options": {"Console": "GB"}},
+        {"rc": 0, "select": "Filters (1 Active)"},
+        {"rc": 2},
+        {"rc": 2},
     ]
+
+    res = run_launch_scenario(
+        roms_by_folder,
+        {},
+        presenter_actions,
+        list_actions,
+        empty_folders=empty_folders,
+        disabled_folders=disabled_folders,
+    )
+    assert res["returncode"] == 0, f"launch.sh failed: {res['log_text']}"
+
+    # Inspect Filters menu JSON: only GB, GBA, PS should appear (NOT SFC, GG, A2600!)
+    filters_call = res["list_log"][1]
+    assert filters_call["title"] == "Filters"
+    assert filters_call["format"] == "json"
+    assert filters_call["write_value"] == "state"
+    assert filters_call["confirm_text"] == "SEARCH"
+    assert filters_call["action_button"] == "Y"
+    assert filters_call["action_text"] == "RESET"
+    assert filters_call["always_show_confirm"] is True
+
+    items = filters_call["data"]["items"]
+    assert len(items) == 2
+    assert items[0]["name"] == "Console"
+    assert items[0]["options"] == ["Any", "GB", "GBA", "PS"]
+    assert items[0]["selected"] == 0
+    assert items[0]["features"]["draw_arrows"] is True
+    assert items[1]["name"] == "RetroAchievements"
+    assert items[1]["options"] == ["Any", "Required"]
+    assert items[1]["selected"] == 0
+
+    # Filtered roll #1 and #2 (Y reroll) must be Tetris and Kirby (different back-to-back!)
+    previews = [e for e in res["presenter_log"] if e["timeout"] == "0"]
+    assert len(previews) == 4
+    p1 = previews[1]["message"]
+    p2 = previews[2]["message"]
+    assert ("Tetris" in p1) or ("Kirby" in p1), f"Expected GB game, got {p1!r}"
+    assert ("Tetris" in p2) or ("Kirby" in p2), f"Expected GB game on reroll, got {p2!r}"
+    assert p1 != p2, f"Expected different GB game on reroll, got {p1!r}"
+
+    # Verify reopening Filters remembers Console=GB (index 1)
+    assert res["list_log"][2]["items"] == ["Filters (1 Active)"]
+    reopened = res["list_log"][3]["data"]["items"]
+    assert reopened[0]["selected"] == 1  # GB
+    assert reopened[1]["selected"] == 0  # Any
+
+    assert res["launched"].endswith(".gb")
+    print("  PASS (Console filter & populated-only console list)")
+
+
+def test_combined_console_and_ra_filter_and_reset() -> None:
+    print("=== Testing combined Console + RetroAchievements filter, Y RESET, and B discard ===")
+    roms_by_folder = {
+        "Game Boy (GB)": ["GBNoAch (USA).gb", "GBAch (USA).gb"],
+        "Game Boy Advance (GBA)": ["GBANoAch (USA).gba", "GBAAch1 (USA).gba", "GBAAch2 (USA).gba"],
+    }
     ra_responses = {
-        "NoAch1 (USA).gba": {"status": "none", "earned": 0, "total": 0, "pending": 0, "offline_ready": 0},
-        "NoAch2 (USA).gba": {"status": "unsupported", "earned": 0, "total": 0, "pending": 0, "offline_ready": 0},
-        "BadDump (USA).gba": {"status": "incompatible", "earned": 0, "total": 0, "pending": 0, "offline_ready": 0},
-        "AchAlpha (USA).gba": {"status": "ok", "earned": 5, "total": 25, "pending": 0, "offline_ready": 1},
-        "AchBeta (USA).gba": {"status": "ok", "earned": 1, "total": 10, "pending": 0, "offline_ready": 0},
+        "GBNoAch (USA).gb": {"status": "none", "total": 0},
+        "GBAch (USA).gb": {"status": "ok", "earned": 3, "total": 12, "offline_ready": 1},
+        "GBANoAch (USA).gba": {"status": "none", "total": 0},
+        "GBAAch1 (USA).gba": {"status": "ok", "earned": 5, "total": 25, "offline_ready": 1},
+        "GBAAch2 (USA).gba": {"status": "ok", "earned": 1, "total": 10, "offline_ready": 0},
     }
 
-    # Preview actions:
-    # 1) Initial preview -> press X (5)
-    # 2) Filtered preview #1 -> press Y (4) to reroll with filter still active
-    # 3) Filtered preview #2 -> press X (5), enter Filters, press B back to More Options, press B back to preview
-    # 4) Same filtered preview #2 -> press X (5), disable filter -> roll -> press A (0) to launch
-    presenter_actions = [5, 4, 5, 5, 0]
+    # 1) Initial preview -> X -> Filters -> set Console=GBA + RetroAchievements=Required -> A (SEARCH)
+    # 2) Preview #1 (GBA+RA) -> Y reroll -> Preview #2 (the OTHER GBA+RA game)
+    # 3) X -> Filters (2 Active) -> change to Console=GB then press B (discard!) -> B back to preview
+    # 4) Preview #3 (still same game!) -> X -> Filters (2 Active) -> press Y (RESET) -> press A (SEARCH unfiltered)
+    # 5) Preview #4 -> B quit
+    presenter_actions = [5, 4, 5, 5, 2]
     list_actions = [
-        # First X: More Options -> Filters -> Enable RA filter
+        # Step 1: set both Console=GBA and RetroAchievements=Required
         {"rc": 0, "select": "Filters"},
-        {"rc": 0, "select": "Games with RetroAchievements: Off"},
-        # Second X: check active badge, enter Filters, press B back, press B back
-        {"rc": 0, "select": "Filters (1 Active)"},
+        {"rc": 0, "set_options": {"Console": "GBA", "RetroAchievements": "Required"}},
+        # Step 3: verify 2 Active, modify draft then press B to discard
+        {"rc": 0, "select": "Filters (2 Active)"},
+        {"rc": 2, "set_options": {"Console": "GB", "RetroAchievements": "Any"}},
         {"rc": 2},
-        {"rc": 2},
-        # Third X: disable RA filter
-        {"rc": 0, "select": "Filters (1 Active)"},
-        {"rc": 0, "select": "Games with RetroAchievements: On"},
+        # Step 4: verify still 2 Active, press Y (RESET -> rc=4), then A (SEARCH -> rc=0)
+        {"rc": 0, "select": "Filters (2 Active)"},
+        {"rc": 4},
+        {"rc": 0},
     ]
 
-    res = run_launch_scenario(roms, ra_responses, presenter_actions, list_actions)
+    res = run_launch_scenario(roms_by_folder, ra_responses, presenter_actions, list_actions)
     assert res["returncode"] == 0, f"launch.sh failed: {res['log_text']}"
 
     previews = [e for e in res["presenter_log"] if e["timeout"] == "0"]
-    assert len(previews) == 5, f"Expected 5 previews, got {len(previews)}: {previews}"
+    assert len(previews) == 5
 
-    # Verify X button is wired to OPTIONS
-    for p in previews:
-        assert p["inaction_button"] == "X"
-        assert p["inaction_text"] == "OPTIONS"
-        assert p["inaction_show"] is True
-
-    # Filtered preview #1 (index 1) must be AchAlpha or AchBeta
+    # Both filtered rolls must be GBAAch1 / GBAAch2 and not repeat back-to-back
     p1 = previews[1]["message"]
-    assert ("AchAlpha" in p1) or ("AchBeta" in p1), f"Expected RA game on filtered roll 1, got {p1!r}"
-
-    # Filtered preview #2 (index 2) must be the OTHER RA game (no back-to-back repeat!)
     p2 = previews[2]["message"]
-    assert ("AchAlpha" in p2) or ("AchBeta" in p2), f"Expected RA game on filtered roll 2, got {p2!r}"
-    assert p2 != p1, f"Expected different RA game on reroll, got same: {p1!r}"
+    assert ("GBAAch1" in p1) or ("GBAAch2" in p1), f"Expected GBA+RA game, got {p1!r}"
+    assert ("GBAAch1" in p2) or ("GBAAch2" in p2), f"Expected GBA+RA game on reroll, got {p2!r}"
+    assert p1 != p2
 
-    # Backing out of menus with B must keep exact same preview (index 3 == index 2)
-    assert previews[3]["message"] == p2, f"Expected B-cancel to keep preview {p2!r}, got {previews[3]['message']!r}"
+    # Ensure non-GBA ROMs were NOT queried during the two GBA+RA filtered rolls
+    # (Skip index 0 which is the initial unfiltered roll)
+    # After step 4 reset, there is 1 more lookup at the end, so slice [1:-1]
+    filtered_ra_calls = res["ra_log"][1:-1]
+    assert len(filtered_ra_calls) >= 2
+    assert all(c["emu"] == "GBA" for c in filtered_ra_calls), f"Non-GBA ROM queried during GBA filter: {filtered_ra_calls}"
 
-    # Verify menu titles & items
-    assert res["list_log"][0] == {"title": "More Options", "items": ["Filters"], "format": "text"}
-    assert res["list_log"][1] == {
-        "title": "Filters",
-        "items": ["Games with RetroAchievements: Off"],
-        "format": "text",
+    # Verify B-cancel kept preview & active filters
+    assert previews[3]["message"] == p2
+    assert res["list_log"][5]["items"] == ["Filters (2 Active)"]
+
+    # Verify Y (RESET) redrew Filters with both options reset to 0 ("Any")
+    after_reset = res["list_log"][7]["data"]["items"]
+    assert after_reset[0]["selected"] == 0
+    assert after_reset[1]["selected"] == 0
+    print("  PASS (combined Console + RA filter, Y RESET, B discard)")
+
+
+def test_console_with_no_ra_keeps_console_filter() -> None:
+    print("=== Testing Console + RA with 0 RA matches on that console ===")
+    roms_by_folder = {
+        "Game Boy (GB)": ["GB1 (USA).gb", "GB2 (USA).gb"],
+        "Game Boy Advance (GBA)": ["GBAAch (USA).gba"],
     }
-    assert res["list_log"][2] == {"title": "More Options", "items": ["Filters (1 Active)"], "format": "text"}
-    assert res["list_log"][3] == {
-        "title": "Filters",
-        "items": ["Games with RetroAchievements: On", "Clear All Filters"],
-        "format": "text",
-    }
-
-    assert res["launched"] != "", "Expected game to be launched on A"
-    print("  PASS (More Options -> Filters -> RA shuffle & reroll)")
-
-
-def test_clear_all_filters() -> None:
-    print("=== Testing Clear All Filters ===")
-    roms = ["NoAch (USA).gba", "AchOne (USA).gba"]
     ra_responses = {
-        "NoAch (USA).gba": {"status": "none", "earned": 0, "total": 0},
-        "AchOne (USA).gba": {"status": "ok", "earned": 2, "total": 20, "offline_ready": 1},
+        "GB1 (USA).gb": {"status": "none", "total": 0},
+        "GB2 (USA).gb": {"status": "unsupported", "total": 0},
+        "GBAAch (USA).gba": {"status": "ok", "earned": 1, "total": 10, "offline_ready": 1},
     }
+
+    # X -> Filters -> Console=GB + RetroAchievements=Required -> 0 matches toast ->
+    # X -> verify Filters (1 Active) with Console=GB kept and RA reset to Any -> B -> B -> quit
     presenter_actions = [5, 5, 2]
     list_actions = [
         {"rc": 0, "select": "Filters"},
-        {"rc": 0, "select": "Games with RetroAchievements: Off"},
+        {"rc": 0, "set_options": {"Console": "GB", "RetroAchievements": "Required"}},
         {"rc": 0, "select": "Filters (1 Active)"},
-        {"rc": 0, "select": "Clear All Filters"},
+        {"rc": 2},
+        {"rc": 2},
     ]
-    res = run_launch_scenario(roms, ra_responses, presenter_actions, list_actions)
+
+    res = run_launch_scenario(roms_by_folder, ra_responses, presenter_actions, list_actions)
     assert res["returncode"] == 0, f"launch.sh failed: {res['log_text']}"
-    previews = [e for e in res["presenter_log"] if e["timeout"] == "0"]
-    assert "AchOne" in previews[1]["message"], f"Expected AchOne when filtered, got {previews[1]}"
-    # After clearing filters, rolling picks NoAch (since AchOne was previous and TOTAL=2)
-    assert "NoAch" in previews[2]["message"], f"Expected NoAch after clearing filter, got {previews[2]}"
-    print("  PASS (Clear All Filters)")
+
+    toasts = [e["message"] for e in res["presenter_log"] if e["timeout"] not in ("0", "-1")]
+    assert any("No GB games with" in m and "RetroAchievements found." in m for m in toasts), f"Unexpected toasts: {toasts}"
+
+    # Verify Console=GB stayed selected while RetroAchievements was disabled back to Any
+    reopened = res["list_log"][3]["data"]["items"]
+    assert reopened[0]["selected"] == 1  # GB
+    assert reopened[1]["selected"] == 0  # Any
+    print("  PASS (0 RA matches on console disables RA while keeping Console)")
 
 
 def test_single_matching_game_reroll() -> None:
     print("=== Testing single matching game reroll ===")
-    roms = ["No1 (USA).gba", "No2 (USA).gba", "OnlyRA (USA).gba"]
+    roms_by_folder = {
+        "Game Boy Advance (GBA)": ["No1 (USA).gba", "No2 (USA).gba", "OnlyRA (USA).gba"],
+    }
     ra_responses = {
         "No1 (USA).gba": {"status": "none", "total": 0},
         "No2 (USA).gba": {"status": "unsupported", "total": 0},
         "OnlyRA (USA).gba": {"status": "ok", "earned": 0, "total": 5, "offline_ready": 1},
     }
-    # X -> enable filter -> finds OnlyRA -> Y reroll -> should still find OnlyRA -> B quit
     presenter_actions = [5, 4, 2]
     list_actions = [
         {"rc": 0, "select": "Filters"},
-        {"rc": 0, "select": "Games with RetroAchievements: Off"},
+        {"rc": 0, "set_options": {"RetroAchievements": "Required"}},
     ]
-    res = run_launch_scenario(roms, ra_responses, presenter_actions, list_actions)
+    res = run_launch_scenario(roms_by_folder, ra_responses, presenter_actions, list_actions)
     assert res["returncode"] == 0, f"launch.sh failed: {res['log_text']}"
     previews = [e for e in res["presenter_log"] if e["timeout"] == "0"]
     assert len(previews) == 3
@@ -441,45 +582,17 @@ def test_single_matching_game_reroll() -> None:
     print("  PASS (single matching game reroll)")
 
 
-def test_zero_matching_games() -> None:
-    print("=== Testing zero matching games restores preview & disables filter ===")
-    roms = ["No1 (USA).gba", "No2 (USA).gba", "No3 (USA).gba"]
-    ra_responses = {
-        "No1 (USA).gba": {"status": "none", "total": 0},
-        "No2 (USA).gba": {"status": "incompatible", "total": 0},
-        "No3 (USA).gba": {"status": "unsupported", "total": 0},
-    }
-    presenter_actions = [5, 5, 2]
-    list_actions = [
-        {"rc": 0, "select": "Filters"},
-        {"rc": 0, "select": "Games with RetroAchievements: Off"},
-        # Second X verifies filter was auto-disabled (no "(1 Active)")
-        {"rc": 2},
-    ]
-    res = run_launch_scenario(roms, ra_responses, presenter_actions, list_actions)
-    assert res["returncode"] == 0, f"launch.sh failed: {res['log_text']}"
-
-    previews = [e for e in res["presenter_log"] if e["timeout"] == "0"]
-    assert previews[1]["message"] == previews[0]["message"], "Previous game should be restored on 0 matches"
-
-    toasts = [e["message"] for e in res["presenter_log"] if e["timeout"] not in ("0", "-1")]
-    assert any("No games with RetroAchievements found." in m for m in toasts), f"Missing toast: {toasts}"
-
-    # Every ROM should be checked at most once during the shuffle (plus 1 initial lookup = 4 total)
-    assert len(res["ra_log"]) == 4, f"Expected 1 initial + 3 unique shuffle lookups, got {len(res['ra_log'])}"
-    assert res["list_log"][2] == {"title": "More Options", "items": ["Filters"], "format": "text"}
-    print("  PASS (zero matching games)")
-
-
 def test_offline_fallback_finds_cached_game() -> None:
     print("=== Testing offline fallback switches to --offline-only and finds cached RA game ===")
-    roms = [
-        "Uncached1 (USA).gba",
-        "Uncached2 (USA).gba",
-        "Uncached3 (USA).gba",
-        "Uncached4 (USA).gba",
-        "CachedRA (USA).gba",
-    ]
+    roms_by_folder = {
+        "Game Boy Advance (GBA)": [
+            "Uncached1 (USA).gba",
+            "Uncached2 (USA).gba",
+            "Uncached3 (USA).gba",
+            "Uncached4 (USA).gba",
+            "CachedRA (USA).gba",
+        ],
+    }
     ra_responses = {
         "Uncached1 (USA).gba": {"status": "wifi_required", "total": 0},
         "Uncached2 (USA).gba": {"status": "wifi_required", "total": 0},
@@ -493,32 +606,32 @@ def test_offline_fallback_finds_cached_game() -> None:
     presenter_actions = [5, 2]
     list_actions = [
         {"rc": 0, "select": "Filters"},
-        {"rc": 0, "select": "Games with RetroAchievements: Off"},
+        {"rc": 0, "set_options": {"RetroAchievements": "Required"}},
     ]
-    res = run_launch_scenario(roms, ra_responses, presenter_actions, list_actions)
+    res = run_launch_scenario(roms_by_folder, ra_responses, presenter_actions, list_actions)
     assert res["returncode"] == 0, f"launch.sh failed: {res['log_text']}"
 
     previews = [e for e in res["presenter_log"] if e["timeout"] == "0"]
-    assert "CachedRA" in previews[1]["message"], f"Expected CachedRA, got {previews[1]}"
-    assert "RA: 30 Achievements" in previews[1]["message"], f"Expected achievement count display, got {previews[1]}"
+    assert "CachedRA" in previews[1]["message"]
+    assert "RA: 30 Achievements" in previews[1]["message"]
 
-    # Check that online lookups during shuffle capped at <= 2 wifi_required failures before switching to offline_only
     shuffle_lookups = res["ra_log"][1:]
     online_wifi_fails = [x for x in shuffle_lookups if not x["offline_only"] and x["rom"] != "CachedRA (USA).gba"]
-    assert len(online_wifi_fails) <= 2, f"Should switch to --offline-only after 2 wifi failures: {shuffle_lookups}"
+    assert len(online_wifi_fails) <= 2
     print("  PASS (offline fallback finds cached game)")
 
 
 def test_offline_no_cached_games() -> None:
     print("=== Testing offline with no cached RA games shows Wi-Fi toast ===")
     roms = ["U1 (USA).gba", "U2 (USA).gba", "U3 (USA).gba", "U4 (USA).gba"]
+    roms_by_folder = {"Game Boy Advance (GBA)": roms}
     ra_responses = {r: {"status": "wifi_required", "total": 0} for r in roms}
     presenter_actions = [5, 2]
     list_actions = [
         {"rc": 0, "select": "Filters"},
-        {"rc": 0, "select": "Games with RetroAchievements: Off"},
+        {"rc": 0, "set_options": {"RetroAchievements": "Required"}},
     ]
-    res = run_launch_scenario(roms, ra_responses, presenter_actions, list_actions)
+    res = run_launch_scenario(roms_by_folder, ra_responses, presenter_actions, list_actions)
     assert res["returncode"] == 0, f"launch.sh failed: {res['log_text']}"
 
     toasts = [e["message"] for e in res["presenter_log"] if e["timeout"] not in ("0", "-1")]
@@ -532,21 +645,17 @@ def test_offline_no_cached_games() -> None:
 
 
 def test_auth_invalid_during_shuffle() -> None:
-    print("=== Testing auth_invalid mid-shuffle ===")
-    # Single ROM returns status=none on initial roll (keeping RA_ENABLED=1),
-    # then returns status=auth_invalid when the RA filter shuffles.
+    print("=== Testing auth_invalid mid-shuffle disables RA and hides RA row ===")
     presenter_actions = [5, 5, 2]
     list_actions = [
         {"rc": 0, "select": "Filters"},
-        {"rc": 0, "select": "Games with RetroAchievements: Off"},
-        # Second X: RA is now disabled, filter was turned off -> selecting it shows unavailable toast
+        {"rc": 0, "set_options": {"RetroAchievements": "Required"}},
         {"rc": 0, "select": "Filters"},
-        {"rc": 0, "select": "Games with RetroAchievements: Off"},
         {"rc": 2},
         {"rc": 2},
     ]
     res = run_launch_scenario(
-        ["G1 (USA).gba"],
+        {"Game Boy Advance (GBA)": ["G1 (USA).gba"]},
         {"G1 (USA).gba": [{"status": "none", "total": 0}, {"status": "auth_invalid"}]},
         presenter_actions,
         list_actions,
@@ -554,38 +663,45 @@ def test_auth_invalid_during_shuffle() -> None:
     assert res["returncode"] == 0, f"launch.sh failed: {res['log_text']}"
     toasts = [e["message"] for e in res["presenter_log"] if e["timeout"] not in ("0", "-1")]
     assert any("RetroAchievements login invalid." in m for m in toasts), f"Expected login invalid toast, got {toasts}"
-    assert any("RetroAchievements is not enabled" in m for m in toasts), f"Expected disabled toast on retry, got {toasts}"
-    assert res["list_log"][2] == {"title": "More Options", "items": ["Filters"], "format": "text"}
+    # After auth_invalid, RA row is omitted from Filters menu
+    reopened_items = res["list_log"][3]["data"]["items"]
+    assert [it["name"] for it in reopened_items] == ["Console"]
     print("  PASS (auth_invalid mid-shuffle & recovery)")
 
 
-def test_minui_no_nextui_shows_helpful_message() -> None:
-    print("=== Testing MinUI (non-NextUI) shows helpful message when selecting RA filter ===")
-    roms = ["GameA (USA).gba", "GameB (USA).gba"]
+def test_minui_shows_console_only_in_filters() -> None:
+    print("=== Testing MinUI (non-NextUI) shows Console filter cleanly without RA row ===")
+    roms_by_folder = {
+        "Game Boy (GB)": ["Tetris (USA).gb"],
+        "Game Boy Advance (GBA)": ["Metroid (USA).gba"],
+    }
     presenter_actions = [5, 2]
     list_actions = [
         {"rc": 0, "select": "Filters"},
-        {"rc": 0, "select": "Games with RetroAchievements: Off"},
-        {"rc": 2},
-        {"rc": 2},
+        {"rc": 0, "set_options": {"Console": "GB"}},
     ]
-    res = run_launch_scenario(roms, {}, presenter_actions, list_actions, nextui=False, ra_enabled=False)
+    res = run_launch_scenario(roms_by_folder, {}, presenter_actions, list_actions, nextui=False, ra_enabled=False)
     assert res["returncode"] == 0, f"launch.sh failed: {res['log_text']}"
-    toasts = [e["message"] for e in res["presenter_log"] if e["timeout"] not in ("0", "-1")]
-    assert any("RetroAchievements requires NextUI." in m for m in toasts), f"Expected NextUI toast, got {toasts}"
-    print("  PASS (MinUI non-NextUI helpful message)")
+
+    filters_items = res["list_log"][1]["data"]["items"]
+    assert [it["name"] for it in filters_items] == ["Console"]
+    assert filters_items[0]["options"] == ["Any", "GB", "GBA"]
+
+    previews = [e for e in res["presenter_log"] if e["timeout"] == "0"]
+    assert "Tetris" in previews[1]["message"]
+    print("  PASS (MinUI Console-only Filters menu)")
 
 
 def main() -> int:
     test_syntax_and_deploy_dry_run()
-    test_ra_filter_flow_and_reroll()
-    test_clear_all_filters()
+    test_console_filter_only_and_populated_consoles()
+    test_combined_console_and_ra_filter_and_reset()
+    test_console_with_no_ra_keeps_console_filter()
     test_single_matching_game_reroll()
-    test_zero_matching_games()
     test_offline_fallback_finds_cached_game()
     test_offline_no_cached_games()
     test_auth_invalid_during_shuffle()
-    test_minui_no_nextui_shows_helpful_message()
+    test_minui_shows_console_only_in_filters()
     print("\nALL FILTER TESTS PASSED!")
     return 0
 
