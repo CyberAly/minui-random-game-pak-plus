@@ -18,8 +18,9 @@ The original `minui-random-game.pak` picks a random file from `/Roms` and immedi
   - Uses a small static C helper (`ra-helper`, built with `rcheevos` + `libchdr` + `miniz`) for 100% ROM hashing parity with NextUI across cartridge, archive (`.zip`), arcade, and disc (`.chd`/`.cue`/`.iso`/`.pbp`) systems, with lazy per-roll caching and strictly read-only inspection of NextUI's `.ra/offline/` cache and ledger.
 - **More Options & Filters Menu (`X`)**: Press `X` on the preview screen to open the **More Options** menu (powered by `minui-list`):
   - **Filters**: Use `UP`/`DOWN` to move between filter types, `LEFT`/`RIGHT` to cycle options within each filter, `A` (**SEARCH**) to immediately search with all selected options, `Y` (**RESET**) to reset selections back to `Any`, and `B` (**BACK**) to cancel:
-    - **Console** (`Any` / populated console tags such as `GB`, `GBC`, `GBA`, `PS`, `SFC`): Only lists consoles that actually have ROMs on the device.
+    - **Console** (`Any` / populated console tags such as `GB`, `GBC`, `GBA`, `PS`, `SFC`): Only lists consoles that actually have unhidden ROMs on the device.
     - **RetroAchievements** (`Any` / `Required`, shown when RA is enabled in NextUI): Shuffles without repeats until finding a game with at least one official RetroAchievement, staying active for subsequent `Y` re-rolls and automatically falling back to local/NextUI caches if Wi-Fi is unavailable.
+  - **Hide Game**: Permanently excludes the currently previewed game from future shuffles and immediately rolls another game. Hidden ROM paths are saved relative to the SD card root in `$USERDATA_PATH/<Pak Name>/hidden_games.txt`.
 - **Instant Re-roll & Cancel Controls**: Not in the mood for the picked game? Press `Y` to roll another game immediately, `X` to open **More Options**, or `B` to return to the menu—no more launching a game just to quit and re-open the pak.
 - **Faster, Smarter ROM Scanning**:
   - Scans your `Roms/` directory **once** per session so re-rolling is near-instant (no repeated `find` scans or artificial startup delay).
@@ -49,7 +50,7 @@ On your handheld, open `Tools > Random Game` (or whatever custom name you deploy
 | --- | --- |
 | `A` | **PLAY** — Launch the selected game and add it to MinUI Recents |
 | `Y` | **REROLL** — Pick another random game (respecting any active filters) |
-| `X` | **OPTIONS** — Open the **More Options** menu (**Filters**: Console & RetroAchievements) |
+| `X` | **OPTIONS** — Open the **More Options** menu (**Filters** and **Hide Game**) |
 | `B` | **QUIT** — Exit back to the main menu |
 
 **Cover art lookup:** The pak automatically checks `<rom_dir>/.media/<rom_name>.{png,jpg,jpeg}`, `<rom_dir>/.media/<rom_filename>.png`, `<rom_dir>/Imgs/<rom_name>.{png,jpg}`, and `<parent_dir>/.media/<rom_name>.{png,jpg}`. If no art is found, it falls back to a clean centered text layout.

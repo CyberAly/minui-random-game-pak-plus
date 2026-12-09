@@ -448,7 +448,7 @@ def test_console_filter_only_and_populated_consoles() -> None:
     assert p1 != p2, f"Expected different GB game on reroll, got {p1!r}"
 
     # Verify reopening Filters remembers Console=GB (index 1)
-    assert res["list_log"][2]["items"] == ["Filters (1 Active)"]
+    assert res["list_log"][2]["items"] == ["Filters (1 Active)", "Hide Game"]
     reopened = res["list_log"][3]["data"]["items"]
     assert reopened[0]["selected"] == 1  # GB
     assert reopened[1]["selected"] == 0  # Any
@@ -513,7 +513,7 @@ def test_combined_console_and_ra_filter_and_reset() -> None:
 
     # Verify B-cancel kept preview & active filters
     assert previews[3]["message"] == p2
-    assert res["list_log"][5]["items"] == ["Filters (2 Active)"]
+    assert res["list_log"][5]["items"] == ["Filters (2 Active)", "Hide Game"]
 
     # Verify Y (RESET) redrew Filters with both options reset to 0 ("Any")
     after_reset = res["list_log"][7]["data"]["items"]
@@ -664,6 +664,7 @@ def test_auth_invalid_during_shuffle() -> None:
     toasts = [e["message"] for e in res["presenter_log"] if e["timeout"] not in ("0", "-1")]
     assert any("RetroAchievements login invalid." in m for m in toasts), f"Expected login invalid toast, got {toasts}"
     # After auth_invalid, RA row is omitted from Filters menu
+    assert res["list_log"][2] == {"title": "More Options", "items": ["Filters", "Hide Game"], "format": "text"}
     reopened_items = res["list_log"][3]["data"]["items"]
     assert [it["name"] for it in reopened_items] == ["Console"]
     print("  PASS (auth_invalid mid-shuffle & recovery)")

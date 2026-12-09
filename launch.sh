@@ -26,6 +26,7 @@ if [ "$DEVICE" = "rgsp" ]; then
 fi
 
 ROM_LIST="/tmp/random_game_roms_$$.txt"
+ROM_LIST_TMP="/tmp/random_game_roms_tmp_$$.txt"
 CONSOLE_LIST="/tmp/random_game_consoles_$$.txt"
 SHUFFLE_LIST="/tmp/random_game_shuffle_$$.txt"
 MENU_INPUT="/tmp/random_game_menu_in_$$.txt"
@@ -36,6 +37,7 @@ LIST_BIN="minui-list"
 HAS_LIST_BIN=0
 RA_ENABLED=0
 RA_CACHE_DIR="$USERDATA_PATH/$PAK_NAME/ra_cache"
+HIDDEN_GAMES_FILE="$USERDATA_PATH/$PAK_NAME/hidden_games.txt"
 RA_DISPLAY=""
 RA_STATUS=""
 RA_TOTAL=0
@@ -206,6 +208,130 @@ build_rom_list() {
             ! -name '*.srm' \
             >>"$OUT_FILE"
     done
+}
+
+get_rom_rel_path() {
+    rel_path="$1"
+    sd_root="${SDCARD_PATH%/}"
+    case "$rel_path" in
+        "$sd_root"/*)
+            rel_path="${rel_path#"$sd_root"/}"
+            ;;
+    esac
+    while [ "${rel_path#/}" != "$rel_path" ]; do
+        rel_path="${rel_path#/}"
+    done
+    printf '%s\n' "$rel_path"
+}
+
+is_rom_hidden() {
+    target_file="$1"
+    if [ ! -f "$HIDDEN_GAMES_FILE" ] || [ ! -s "$HIDDEN_GAMES_FILE" ]; then
+        return 1
+    fi
+
+    target_rel="$(get_rom_rel_path "$target_file")"
+    [ -n "$target_rel" ] || return 1
+
+    SD_ROOT="${SDCARD_PATH%/}" TARGET_REL="$target_rel" awk '
+    function norm(p,    sd, prefix) {
+        sub(/\r$/, "", p)
+        sd = ENVIRON["SD_ROOT"]
+        prefix = sd "/"
+        if (sd != "" && index(p, prefix) == 1) {
+            p = substr(p, length(prefix) + 1)
+        }
+        while (substr(p, 1, 1) == "/") {
+            p = substr(p, 2)
+        }
+        return p
+    }
+    BEGIN {
+        target = ENVIRON["TARGET_REL"]
+        found = 0
+    }
+    {
+        if (norm($0) == target) {
+            found = 1
+            exit 0
+        }
+    }
+    END {
+        exit (found ? 0 : 1)
+    }' "$HIDDEN_GAMES_FILE"
+}
+
+filter_hidden_roms() {
+    list_file="$1"
+    if [ ! -f "$HIDDEN_GAMES_FILE" ] || [ ! -s "$HIDDEN_GAMES_FILE" ]; then
+        return 0
+    fi
+
+    SD_ROOT="${SDCARD_PATH%/}" awk '
+    function norm(p,    sd, prefix) {
+        sub(/\r$/, "", p)
+        sd = ENVIRON["SD_ROOT"]
+        prefix = sd "/"
+        if (sd != "" && index(p, prefix) == 1) {
+            p = substr(p, length(prefix) + 1)
+        }
+        while (substr(p, 1, 1) == "/") {
+            p = substr(p, 2)
+        }
+        return p
+    }
+    NR == FNR {
+        key = norm($0)
+        if (key != "") {
+            hidden[key] = 1
+        }
+        next
+    }
+    {
+        if (!(norm($0) in hidden)) {
+            print $0
+        }
+    }' "$HIDDEN_GAMES_FILE" "$list_file" >"$ROM_LIST_TMP" || return 1
+    mv "$ROM_LIST_TMP" "$list_file"
+}
+
+remove_rom_from_list() {
+    list_file="$1"
+    target_file="$2"
+    [ -f "$list_file" ] || return 0
+
+    TARGET_ROM="$target_file" awk '
+    BEGIN {
+        target = ENVIRON["TARGET_ROM"]
+    }
+    $0 != target {
+        print $0
+    }' "$list_file" >"$ROM_LIST_TMP" || return 1
+    mv "$ROM_LIST_TMP" "$list_file"
+}
+
+hide_game() {
+    target_file="$1"
+    [ -n "$target_file" ] || return 1
+
+    rel_path="$(get_rom_rel_path "$target_file")"
+    [ -n "$rel_path" ] || return 1
+
+    mkdir -p "$(dirname "$HIDDEN_GAMES_FILE")" || return 1
+    if ! is_rom_hidden "$target_file"; then
+        if [ -s "$HIDDEN_GAMES_FILE" ] && [ -n "$(tail -c 1 "$HIDDEN_GAMES_FILE" 2>/dev/null)" ]; then
+            printf '\n' >>"$HIDDEN_GAMES_FILE" || return 1
+        fi
+        printf '%s\n' "$rel_path" >>"$HIDDEN_GAMES_FILE" || return 1
+    fi
+
+    remove_rom_from_list "$ROM_LIST" "$target_file" || return 1
+    TOTAL="$(wc -l <"$ROM_LIST" | tr -d '[:space:]')"
+    if [ -z "$TOTAL" ]; then
+        TOTAL=0
+    fi
+    build_console_list "$ROM_LIST" "$CONSOLE_LIST"
+    return 0
 }
 
 get_random_number() {
@@ -728,7 +854,9 @@ show_more_options_menu() {
         else
             printf '%s\n' "Filters" >>"$MENU_INPUT"
         fi
-        # Future More Options items (e.g. "Hide Game") can be appended here.
+        if [ -n "$FILE" ]; then
+            printf '%s\n' "Hide Game" >>"$MENU_INPUT"
+        fi
 
         run_menu "More Options" "$MENU_INPUT" "$MENU_OUTPUT"
         menu_rc=$?
@@ -751,6 +879,28 @@ show_more_options_menu() {
                                 return "$sub_rc"
                                 ;;
                         esac
+                        ;;
+                    "Hide Game")
+                        if hide_game "$FILE"; then
+                            hidden_title="$ROM_ALIAS"
+                            FILE=""
+                            EMU_FOLDER=""
+                            EMU_NAME=""
+                            EMU_PATH=""
+                            ROM_ALIAS=""
+                            SYSTEM_NAME=""
+                            COVER_ART=""
+                            RA_DISPLAY=""
+                            PREV_INDEX=""
+                            if [ "$TOTAL" -eq 0 ]; then
+                                show_message "Hidden: ${hidden_title}\nAll games are hidden." 3
+                            else
+                                show_message "Hidden: ${hidden_title}" 1
+                            fi
+                            return 0
+                        else
+                            show_message "Could not hide this game." 2
+                        fi
                         ;;
                 esac
                 ;;
@@ -897,7 +1047,7 @@ roll_random_game() {
 }
 
 cleanup() {
-    rm -f /tmp/stay_awake "$ROM_LIST" "$CONSOLE_LIST" "$SHUFFLE_LIST" "$MENU_INPUT" "$MENU_OUTPUT"
+    rm -f /tmp/stay_awake "$ROM_LIST" "$ROM_LIST_TMP" "$CONSOLE_LIST" "$SHUFFLE_LIST" "$MENU_INPUT" "$MENU_OUTPUT"
     stop_presenter
     killall minui-list minui-list-nextui >/dev/null 2>&1 || true
 }
@@ -940,6 +1090,13 @@ main() {
         return 1
     fi
 
+    filter_hidden_roms "$ROM_LIST"
+    TOTAL="$(wc -l <"$ROM_LIST" | tr -d '[:space:]')"
+    if [ -z "$TOTAL" ] || [ "$TOTAL" -eq 0 ]; then
+        show_message "All games are hidden." 3
+        return 0
+    fi
+
     build_console_list "$ROM_LIST" "$CONSOLE_LIST"
 
     FILE=""
@@ -955,12 +1112,17 @@ main() {
 
     while true; do
         if [ "$NEED_ROLL" -eq 1 ]; then
+            PREV_ACTIVE_FILTERS="$(active_filter_count)"
             roll_random_game
             ROLL_RC=$?
             if [ "$ROLL_RC" -eq 1 ]; then
                 return 1
             fi
             if [ "$ROLL_RC" -ne 0 ] && [ -z "$FILE" ]; then
+                CUR_ACTIVE_FILTERS="$(active_filter_count)"
+                if [ "$TOTAL" -gt 0 ] && [ "$CUR_ACTIVE_FILTERS" -lt "$PREV_ACTIVE_FILTERS" ]; then
+                    continue
+                fi
                 return 1
             fi
             NEED_ROLL=0
@@ -982,6 +1144,9 @@ main() {
                     MENU_EXIT=$?
                     case "$MENU_EXIT" in
                         0)
+                            if [ "$TOTAL" -eq 0 ]; then
+                                return 0
+                            fi
                             NEED_ROLL=1
                             ;;
                         3 | 130 | 143)
@@ -1002,7 +1167,7 @@ main() {
         esac
     done
 
-    rm -f /tmp/stay_awake "$ROM_LIST" "$CONSOLE_LIST" "$SHUFFLE_LIST" "$MENU_INPUT" "$MENU_OUTPUT"
+    rm -f /tmp/stay_awake "$ROM_LIST" "$ROM_LIST_TMP" "$CONSOLE_LIST" "$SHUFFLE_LIST" "$MENU_INPUT" "$MENU_OUTPUT"
 
     add_game_to_recents "$FILE" "$ROM_ALIAS"
     stop_presenter
