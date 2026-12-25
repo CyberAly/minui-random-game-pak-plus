@@ -32,6 +32,15 @@ actions_file = state_dir / "presenter_actions.json"
 args = sys.argv[1:]
 msg = ""
 timeout = None
+confirm_btn = None
+confirm_text = None
+confirm_show = False
+cancel_btn = None
+cancel_text = None
+cancel_show = False
+action_btn = None
+action_text = None
+action_show = False
 inaction_btn = None
 inaction_text = None
 inaction_show = False
@@ -43,6 +52,24 @@ while i < len(args):
         msg = args[i + 1]; i += 2
     elif a == "--timeout" and i + 1 < len(args):
         timeout = args[i + 1]; i += 2
+    elif a == "--confirm-button" and i + 1 < len(args):
+        confirm_btn = args[i + 1]; i += 2
+    elif a == "--confirm-text" and i + 1 < len(args):
+        confirm_text = args[i + 1]; i += 2
+    elif a == "--confirm-show":
+        confirm_show = True; i += 1
+    elif a == "--cancel-button" and i + 1 < len(args):
+        cancel_btn = args[i + 1]; i += 2
+    elif a == "--cancel-text" and i + 1 < len(args):
+        cancel_text = args[i + 1]; i += 2
+    elif a == "--cancel-show":
+        cancel_show = True; i += 1
+    elif a == "--action-button" and i + 1 < len(args):
+        action_btn = args[i + 1]; i += 2
+    elif a == "--action-text" and i + 1 < len(args):
+        action_text = args[i + 1]; i += 2
+    elif a == "--action-show":
+        action_show = True; i += 1
     elif a == "--inaction-button" and i + 1 < len(args):
         inaction_btn = args[i + 1]; i += 2
     elif a == "--inaction-text" and i + 1 < len(args):
@@ -55,6 +82,15 @@ while i < len(args):
 entry = {{
     "message": msg,
     "timeout": timeout,
+    "confirm_button": confirm_btn,
+    "confirm_text": confirm_text,
+    "confirm_show": confirm_show,
+    "cancel_button": cancel_btn,
+    "cancel_text": cancel_text,
+    "cancel_show": cancel_show,
+    "action_button": action_btn,
+    "action_text": action_text,
+    "action_show": action_show,
     "inaction_button": inaction_btn,
     "inaction_text": inaction_text,
     "inaction_show": inaction_show,

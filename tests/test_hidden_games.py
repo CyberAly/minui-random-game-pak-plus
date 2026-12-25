@@ -220,7 +220,7 @@ def test_hide_last_remaining_game_exits_cleanly() -> None:
 
 
 def test_startup_when_all_games_hidden() -> None:
-    print("=== Testing startup when all games are already hidden ===")
+    print("=== Testing startup when all games are already hidden (quit & clear recovery) ===")
     env = SandboxEnv(
         {"Game Boy Advance (GBA)": ["OnlyGame (USA).gba"]},
         ra_enabled=False,
@@ -229,15 +229,37 @@ def test_startup_when_all_games_hidden() -> None:
         env.hidden_file.parent.mkdir(parents=True, exist_ok=True)
         env.hidden_file.write_text("Roms/Game Boy Advance (GBA)/OnlyGame (USA).gba\n", encoding="utf-8")
 
-        res = env.run_session(presenter_actions=[], list_actions=[])
-        assert res["returncode"] == 0, f"Expected clean exit 0, got {res['returncode']}:\n{res['log_text']}"
+        # Session 1: Press B (rc=2) to quit from the "All games are hidden." prompt -> file stays untouched
+        res1 = env.run_session(presenter_actions=[2], list_actions=[])
+        assert res1["returncode"] == 0, f"Expected clean exit 0, got {res1['returncode']}:\n{res1['log_text']}"
 
-        previews = [e for e in res["presenter_log"] if e["timeout"] == "0"]
-        assert len(previews) == 0, f"Expected 0 previews when all games hidden, got {previews}"
+        prompts1 = [e for e in res1["presenter_log"] if e["timeout"] == "0"]
+        assert len(prompts1) == 1, f"Expected 1 all-hidden prompt, got {prompts1}"
+        assert prompts1[0]["message"] == "All games are hidden."
+        assert prompts1[0]["inaction_button"] == "X"
+        assert prompts1[0]["inaction_text"] == "CLEAR LIST"
+        assert prompts1[0]["inaction_show"] is True
+        assert prompts1[0]["cancel_button"] == "B"
+        assert env.hidden_file.exists(), "hidden_games.txt should remain when user quits"
 
-        toasts = [e["message"] for e in res["presenter_log"] if e["timeout"] not in ("0", "-1")]
-        assert any("All games are hidden." in m for m in toasts), f"Expected 'All games are hidden.' toast, got {toasts}"
-        print("  PASS (startup when all games hidden)")
+        # Session 2: Press X -> cancel combo with B -> press X again -> complete X, Y, A -> lands on OnlyGame -> B quit
+        res2 = env.run_session(
+            presenter_actions=[5, 2, 5, 0, 0, 0, 2],
+            list_actions=[],
+        )
+        assert res2["returncode"] == 0, f"Recovery session failed:\n{res2['log_text']}"
+        assert not env.hidden_file.exists(), "hidden_games.txt should be deleted after clearing"
+
+        interactive2 = [e for e in res2["presenter_log"] if e["timeout"] == "0"]
+        # Prompts: all-hidden(X), step1(B), all-hidden(X), step1(X), step2(Y), step3(A), game preview(B)
+        assert len(interactive2) == 7, f"Expected 7 interactive screens, got {len(interactive2)}: {interactive2}"
+        assert "This will clear 1 game from your list of hidden games, and will make it visible again." in interactive2[3]["message"]
+        assert [interactive2[3]["confirm_button"], interactive2[4]["confirm_button"], interactive2[5]["confirm_button"]] == ["X", "Y", "A"]
+        assert extract_title(interactive2[6]["message"]) == "OnlyGame"
+
+        toasts2 = [e["message"] for e in res2["presenter_log"] if e["timeout"] not in ("0", "-1")]
+        assert any("Cleared 1 hidden game." in m for m in toasts2), f"Missing cleared toast: {toasts2}"
+        print("  PASS (startup when all games hidden: quit & clear recovery)")
     finally:
         env.cleanup()
 
@@ -420,8 +442,191 @@ def test_same_filename_across_systems_is_scoped() -> None:
         env.cleanup()
 
 
+def test_clear_hidden_games_combo_and_restore() -> None:
+    print("=== Testing Clear Hidden Games List warning, X->Y->A combo, START ignore, and ROM/console restore ===")
+    env = SandboxEnv(
+        {
+            "Game Boy (GB)": ["GBGame (USA).gb"],
+            "Game Boy Advance (GBA)": ["GBAGame (USA).gba"],
+            "Super Famicom (SFC)": ["SFCGame1 (Japan).sfc", "SFCGame2 (Japan).sfc"],
+        },
+        ra_enabled=False,
+    )
+    try:
+        # Pre-hide both SFC games so SFC is initially missing from Console filter options
+        env.hidden_file.parent.mkdir(parents=True, exist_ok=True)
+        env.hidden_file.write_text(
+            "Roms/Super Famicom (SFC)/SFCGame1 (Japan).sfc\n"
+            "Roms/Super Famicom (SFC)/SFCGame2 (Japan).sfc\n",
+            encoding="utf-8",
+        )
+
+        # Flow:
+        # 1) Initial preview (GB or GBA) -> X -> More Options (shows Clear Hidden Games List)
+        # 2) Select Clear Hidden Games List ->
+        #    Step 1: START (rc=6, ignored -> re-shows Step 1), then X (rc=0)
+        #    Step 2: Y (rc=0)
+        #    Step 3: A (rc=0)
+        #    -> clears hidden_games.txt, shows toast "Cleared 2 hidden games.", returns to More Options
+        # 3) More Options (Clear Hidden Games List is now gone!) -> Filters -> select Console=SFC -> SEARCH
+        # 4) Preview rolls SFCGame1 or SFCGame2 -> B quit
+        res = env.run_session(
+            presenter_actions=[5, 6, 0, 0, 0, 2],
+            list_actions=[
+                {"rc": 0, "select": "Clear Hidden Games List"},
+                {"rc": 0, "select": "Filters"},
+                {"rc": 0, "set_options": {"Console": "SFC"}},
+            ],
+        )
+        assert res["returncode"] == 0, f"launch.sh failed:\n{res['log_text']}"
+        assert not env.hidden_file.exists(), "hidden_games.txt should be removed after clearing"
+
+        # Before clear, More Options includes Clear Hidden Games List
+        assert res["list_log"][0]["items"] == ["Filters", "Hide Game", "Clear Hidden Games List"]
+        # After clear, Clear Hidden Games List disappears from More Options
+        assert res["list_log"][1]["items"] == ["Filters", "Hide Game"]
+        # SFC is immediately restored in Filters -> Console!
+        assert res["list_log"][2]["data"]["items"][0]["options"] == ["Any", "GB", "GBA", "SFC"]
+
+        interactive = [e for e in res["presenter_log"] if e["timeout"] == "0"]
+        # [0]=initial preview, [1]=step1(START), [2]=step1(X), [3]=step2(Y), [4]=step3(A), [5]=SFC preview
+        assert len(interactive) == 6, f"Expected 6 interactive screens, got {len(interactive)}: {interactive}"
+
+        expected_warning = "This will clear 2 games from your list of hidden games, and will make them visible again."
+        step1_a, step1_b, step2, step3 = interactive[1], interactive[2], interactive[3], interactive[4]
+        for step_entry in (step1_a, step1_b, step2, step3):
+            assert expected_warning in step_entry["message"], f"Missing warning text in {step_entry}"
+            assert step_entry["confirm_show"] is True
+            assert step_entry["cancel_button"] == "B"
+            assert step_entry["cancel_text"] == "CANCEL"
+            assert step_entry["cancel_show"] is True
+            assert step_entry["action_show"] is False
+            assert step_entry["inaction_show"] is False
+
+        assert step1_a["confirm_button"] == "X" and step1_a["confirm_text"] == "STEP 1/3"
+        assert "Confirm: [X] > Y > A" in step1_a["message"]
+        # START (rc=6) stayed on Step 1
+        assert step1_b["confirm_button"] == "X" and step1_b["confirm_text"] == "STEP 1/3"
+        assert step2["confirm_button"] == "Y" and step2["confirm_text"] == "STEP 2/3"
+        assert "Confirm: X > [Y] > A" in step2["message"]
+        assert step3["confirm_button"] == "A" and step3["confirm_text"] == "CLEAR"
+        assert "Confirm: X > Y > [A]" in step3["message"]
+
+        toasts = [e["message"] for e in res["presenter_log"] if e["timeout"] not in ("0", "-1")]
+        assert any("Cleared 2 hidden games." in m for m in toasts), f"Missing cleared toast: {toasts}"
+
+        # Unhidden SFC game was immediately rolled via Console=SFC filter
+        sfc_title = extract_title(interactive[5]["message"])
+        assert sfc_title in {"SFCGame1", "SFCGame2"}, f"Expected restored SFC game, got {sfc_title!r}"
+
+        # Next session also sees SFC in Console options and no Clear Hidden Games List option
+        res2 = env.run_session(
+            presenter_actions=[5, 2],
+            list_actions=[
+                {"rc": 0, "select": "Filters"},
+                {"rc": 2},
+                {"rc": 2},
+            ],
+        )
+        assert res2["returncode"] == 0, f"Session 2 failed:\n{res2['log_text']}"
+        assert res2["list_log"][0]["items"] == ["Filters", "Hide Game"]
+        assert res2["list_log"][1]["data"]["items"][0]["options"] == ["Any", "GB", "GBA", "SFC"]
+        print("  PASS (Clear Hidden Games List combo, START ignore, and restore)")
+    finally:
+        env.cleanup()
+
+
+def test_clear_hidden_games_cancel_at_each_step() -> None:
+    print("=== Testing cancelling Clear Hidden Games List with B at Step 1, Step 2, and Step 3 ===")
+    env = SandboxEnv(
+        {"Game Boy Advance (GBA)": ["Visible (USA).gba", "Hidden1 (USA).gba", "Hidden2 (USA).gba"]},
+        ra_enabled=False,
+    )
+    try:
+        initial_content = (
+            "Roms/Game Boy Advance (GBA)/Hidden1 (USA).gba\n"
+            "Roms/Game Boy Advance (GBA)/Hidden2 (USA).gba\n"
+        )
+        env.hidden_file.parent.mkdir(parents=True, exist_ok=True)
+        env.hidden_file.write_text(initial_content, encoding="utf-8")
+
+        # Open More Options ->
+        # 1) Clear Hidden Games List -> cancel at Step 1 (B)
+        # 2) Clear Hidden Games List -> Step 1 (X), cancel at Step 2 (B)
+        # 3) Clear Hidden Games List -> Step 1 (X), Step 2 (Y), cancel at Step 3 (B)
+        # 4) Back to preview -> reroll twice (must still only show Visible!) -> quit
+        res = env.run_session(
+            presenter_actions=[
+                5,          # open More Options
+                2,          # cancel at step 1
+                0, 2,       # step 1 ok, cancel at step 2
+                0, 0, 2,    # step 1 & 2 ok, cancel at step 3
+                4, 4, 2,    # reroll twice on preview, then quit
+            ],
+            list_actions=[
+                {"rc": 0, "select": "Clear Hidden Games List"},
+                {"rc": 0, "select": "Clear Hidden Games List"},
+                {"rc": 0, "select": "Clear Hidden Games List"},
+                {"rc": 2},
+            ],
+        )
+        assert res["returncode"] == 0, f"launch.sh failed:\n{res['log_text']}"
+        assert env.hidden_file.read_text(encoding="utf-8") == initial_content, "hidden_games.txt must be unchanged after cancel"
+
+        # More Options still shows Clear Hidden Games List on the 4th open
+        assert res["list_log"][3]["items"] == ["Filters", "Hide Game", "Clear Hidden Games List"]
+
+        # Verify rerolls never showed hidden games
+        previews = [e for e in res["presenter_log"] if e["timeout"] == "0" and e["action_text"] == "REROLL"]
+        assert len(previews) == 4, f"Expected 4 game previews, got {len(previews)}"
+        assert all(extract_title(p["message"]) == "Visible" for p in previews), f"Hidden game leaked after cancel: {previews}"
+        print("  PASS (cancel at Step 1, Step 2, and Step 3 preserves hidden list)")
+    finally:
+        env.cleanup()
+
+
+def test_clear_hidden_games_counts_unique_normalized_entries() -> None:
+    print("=== Testing Clear Hidden Games List count normalizes duplicates, slashes, CRLF, and blank lines ===")
+    env = SandboxEnv(
+        {"Game Boy Advance (GBA)": ["Keep (USA).gba", "Dup (USA).gba", "Other (USA).gba"]},
+        ra_enabled=False,
+    )
+    try:
+        env.hidden_file.parent.mkdir(parents=True, exist_ok=True)
+        env.hidden_file.write_bytes(
+            (
+                "\n"
+                "/Roms/Game Boy Advance (GBA)/Dup (USA).gba\r\n"
+                f"{env.sdcard}/Roms/Game Boy Advance (GBA)/Dup (USA).gba\n"
+                "Roms/Game Boy Advance (GBA)/Dup (USA).gba\n"
+                "Roms/Game Boy Advance (GBA)/Other (USA).gba\r\n"
+                "\n"
+            ).encode("utf-8")
+        )
+
+        # Open More Options -> Clear Hidden Games List -> cancel at Step 1 -> back -> quit
+        res = env.run_session(
+            presenter_actions=[5, 2, 2],
+            list_actions=[
+                {"rc": 0, "select": "Clear Hidden Games List"},
+                {"rc": 2},
+            ],
+        )
+        assert res["returncode"] == 0, f"launch.sh failed:\n{res['log_text']}"
+
+        step1_prompts = [e for e in res["presenter_log"] if e["timeout"] == "0" and e["confirm_button"] == "X"]
+        assert len(step1_prompts) == 1
+        assert (
+            "This will clear 2 games from your list of hidden games, and will make them visible again."
+            in step1_prompts[0]["message"]
+        ), f"Expected normalized count 2, got: {step1_prompts[0]['message']!r}"
+        print("  PASS (normalized unique hidden count in warning)")
+    finally:
+        env.cleanup()
+
+
 def test_busybox_ash_compatibility() -> None:
-    print("=== Testing BusyBox ash/awk/tail compatibility ===")
+    print("=== Testing BusyBox ash/awk/tail/cp compatibility ===")
     busybox_path = shutil.which("busybox")
     if not busybox_path:
         print("  SKIP (busybox not installed)")
@@ -434,7 +639,7 @@ def test_busybox_ash_compatibility() -> None:
     try:
         bb_bin = env.tmpdir / "bb_bin"
         bb_bin.mkdir(parents=True, exist_ok=True)
-        for applet in ("awk", "sed", "tail", "wc", "tr", "cut", "find", "basename", "dirname", "mkdir", "mv", "rm"):
+        for applet in ("awk", "sed", "tail", "wc", "tr", "cut", "find", "basename", "dirname", "mkdir", "cp", "mv", "rm"):
             (bb_bin / applet).symlink_to(busybox_path)
         bb_path = f"{bb_bin}:{os.environ.get('PATH', '')}"
 
@@ -450,16 +655,21 @@ def test_busybox_ash_compatibility() -> None:
         hidden_title = extract_title(previews1[0]["message"])
         assert hidden_title not in [extract_title(p["message"]) for p in previews1[1:]]
 
+        # Session 2: verify still hidden, then open More Options -> Clear Hidden Games List -> X, Y, A -> B -> B
         res2 = env.run_session(
-            presenter_actions=[4, 4, 2],
-            list_actions=[],
+            presenter_actions=[4, 5, 0, 0, 0, 2],
+            list_actions=[
+                {"rc": 0, "select": "Clear Hidden Games List"},
+                {"rc": 2},
+            ],
             shell_cmd=[busybox_path, "sh"],
             extra_env={"PATH": bb_path},
         )
         assert res2["returncode"] == 0, f"BusyBox session 2 failed:\n{res2['log_text']}"
-        previews2 = [e for e in res2["presenter_log"] if e["timeout"] == "0"]
-        assert hidden_title not in [extract_title(p["message"]) for p in previews2]
-        print("  PASS (BusyBox ash/awk/tail compatibility)")
+        previews2 = [e for e in res2["presenter_log"] if e["timeout"] == "0" and e["action_text"] == "REROLL"]
+        assert hidden_title not in [extract_title(p["message"]) for p in previews2[:2]]
+        assert not env.hidden_file.exists(), "BusyBox clear did not delete hidden_games.txt"
+        print("  PASS (BusyBox ash/awk/tail/cp compatibility)")
     finally:
         env.cleanup()
 
@@ -472,6 +682,9 @@ def main() -> int:
     test_hide_game_with_console_and_ra_filter_and_console_list_refresh()
     test_special_chars_and_hand_edited_hidden_file()
     test_same_filename_across_systems_is_scoped()
+    test_clear_hidden_games_combo_and_restore()
+    test_clear_hidden_games_cancel_at_each_step()
+    test_clear_hidden_games_counts_unique_normalized_entries()
     test_busybox_ash_compatibility()
     print("\nALL HIDDEN GAMES TESTS PASSED!")
     return 0

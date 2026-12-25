@@ -80,6 +80,7 @@ if [ "$DEVICE" = "rgsp" ]; then
 fi
 
 ROM_LIST="/tmp/random_game_roms_$$.txt"
+ALL_ROM_LIST="/tmp/random_game_all_roms_$$.txt"
 ROM_LIST_TMP="/tmp/random_game_roms_tmp_$$.txt"
 CONSOLE_LIST="/tmp/random_game_consoles_$$.txt"
 SHUFFLE_LIST="/tmp/random_game_shuffle_$$.txt"
@@ -385,6 +386,122 @@ hide_game() {
         TOTAL=0
     fi
     build_console_list "$ROM_LIST" "$CONSOLE_LIST"
+    return 0
+}
+
+count_hidden_games() {
+    if [ ! -f "$HIDDEN_GAMES_FILE" ] || [ ! -s "$HIDDEN_GAMES_FILE" ]; then
+        echo "0"
+        return 0
+    fi
+
+    SD_ROOT="${SDCARD_PATH%/}" awk '
+    function norm(p,    sd, prefix) {
+        sub(/\r$/, "", p)
+        sd = ENVIRON["SD_ROOT"]
+        prefix = sd "/"
+        if (sd != "" && index(p, prefix) == 1) {
+            p = substr(p, length(prefix) + 1)
+        }
+        while (substr(p, 1, 1) == "/") {
+            p = substr(p, 2)
+        }
+        return p
+    }
+    {
+        key = norm($0)
+        if (key != "" && !seen[key]++) {
+            count++
+        }
+    }
+    END {
+        print count + 0
+    }' "$HIDDEN_GAMES_FILE"
+}
+
+clear_hidden_games() {
+    if [ -f "$HIDDEN_GAMES_FILE" ]; then
+        rm -f "$HIDDEN_GAMES_FILE" || return 1
+    fi
+    if [ -f "$ALL_ROM_LIST" ]; then
+        cp "$ALL_ROM_LIST" "$ROM_LIST" || return 1
+    else
+        build_rom_list "$SDCARD_PATH/Roms" "$ROM_LIST" || return 1
+    fi
+    TOTAL="$(wc -l <"$ROM_LIST" | tr -d '[:space:]')"
+    if [ -z "$TOTAL" ]; then
+        TOTAL=0
+    fi
+    build_console_list "$ROM_LIST" "$CONSOLE_LIST"
+    PREV_INDEX=""
+    return 0
+}
+
+show_cleared_hidden_games_toast() {
+    cleared_count="$1"
+    if [ "$cleared_count" -eq 1 ]; then
+        show_message "Cleared 1 hidden game." 2
+    else
+        show_message "Cleared ${cleared_count} hidden games." 2
+    fi
+}
+
+confirm_clear_hidden_games() {
+    hidden_count="$1"
+    if [ "$hidden_count" -eq 1 ]; then
+        warning_msg="This will clear 1 game from your list of hidden games, and will make it visible again."
+    else
+        warning_msg="This will clear ${hidden_count} games from your list of hidden games, and will make them visible again."
+    fi
+
+    step=1
+    while [ "$step" -le 3 ]; do
+        case "$step" in
+            1)
+                step_btn="X"
+                step_btn_text="STEP 1/3"
+                step_progress="Confirm: [X] > Y > A"
+                ;;
+            2)
+                step_btn="Y"
+                step_btn_text="STEP 2/3"
+                step_progress="Confirm: X > [Y] > A"
+                ;;
+            3)
+                step_btn="A"
+                step_btn_text="CLEAR"
+                step_progress="Confirm: X > Y > [A]"
+                ;;
+        esac
+
+        stop_presenter
+        "$PRESENTER_BIN" \
+            --message "${warning_msg}\n\n${step_progress}" \
+            --message-alignment middle \
+            --confirm-button "$step_btn" --confirm-text "$step_btn_text" --confirm-show \
+            --cancel-button B --cancel-text "CANCEL" --cancel-show \
+            --timeout 0
+        prompt_rc=$?
+
+        case "$prompt_rc" in
+            0)
+                step=$((step + 1))
+                ;;
+            6)
+                # Ignore START button; stay on current confirmation step
+                ;;
+            2)
+                return 2
+                ;;
+            3 | 130 | 143)
+                return "$prompt_rc"
+                ;;
+            *)
+                return 2
+                ;;
+        esac
+    done
+
     return 0
 }
 
@@ -911,6 +1028,10 @@ show_more_options_menu() {
         if [ -n "$FILE" ]; then
             printf '%s\n' "Hide Game" >>"$MENU_INPUT"
         fi
+        hidden_count="$(count_hidden_games)"
+        if [ "$hidden_count" -gt 0 ]; then
+            printf '%s\n' "Clear Hidden Games List" >>"$MENU_INPUT"
+        fi
 
         run_menu "More Options" "$MENU_INPUT" "$MENU_OUTPUT"
         menu_rc=$?
@@ -955,6 +1076,30 @@ show_more_options_menu() {
                         else
                             show_message "Could not hide this game." 2
                         fi
+                        ;;
+                    "Clear Hidden Games List")
+                        hidden_count="$(count_hidden_games)"
+                        if [ "$hidden_count" -le 0 ]; then
+                            show_message "Hidden games list is already empty." 2
+                            continue
+                        fi
+                        confirm_clear_hidden_games "$hidden_count"
+                        confirm_rc=$?
+                        case "$confirm_rc" in
+                            0)
+                                if clear_hidden_games; then
+                                    show_cleared_hidden_games_toast "$hidden_count"
+                                else
+                                    show_message "Could not clear hidden games list." 2
+                                fi
+                                ;;
+                            2)
+                                continue
+                                ;;
+                            3 | 130 | 143)
+                                return "$confirm_rc"
+                                ;;
+                        esac
                         ;;
                 esac
                 ;;
@@ -1101,7 +1246,7 @@ roll_random_game() {
 }
 
 cleanup() {
-    rm -f /tmp/stay_awake "$ROM_LIST" "$ROM_LIST_TMP" "$CONSOLE_LIST" "$SHUFFLE_LIST" "$MENU_INPUT" "$MENU_OUTPUT"
+    rm -f /tmp/stay_awake "$ROM_LIST" "$ALL_ROM_LIST" "$ROM_LIST_TMP" "$CONSOLE_LIST" "$SHUFFLE_LIST" "$MENU_INPUT" "$MENU_OUTPUT"
     stop_presenter
     killall minui-list minui-list-nextui >/dev/null 2>&1 || true
 }
@@ -1144,11 +1289,57 @@ main() {
         return 1
     fi
 
+    cp "$ROM_LIST" "$ALL_ROM_LIST"
+
     filter_hidden_roms "$ROM_LIST"
     TOTAL="$(wc -l <"$ROM_LIST" | tr -d '[:space:]')"
     if [ -z "$TOTAL" ] || [ "$TOTAL" -eq 0 ]; then
-        show_message "All games are hidden." 3
-        return 0
+        hidden_count="$(count_hidden_games)"
+        if [ "$hidden_count" -gt 0 ]; then
+            while true; do
+                stop_presenter
+                "$PRESENTER_BIN" \
+                    --message "All games are hidden." \
+                    --message-alignment middle \
+                    --inaction-button X --inaction-text "CLEAR LIST" --inaction-show \
+                    --cancel-button B --cancel-text "QUIT" --cancel-show \
+                    --timeout 0
+                all_hidden_rc=$?
+                case "$all_hidden_rc" in
+                    5)
+                        confirm_clear_hidden_games "$hidden_count"
+                        confirm_rc=$?
+                        case "$confirm_rc" in
+                            0)
+                                if clear_hidden_games; then
+                                    show_cleared_hidden_games_toast "$hidden_count"
+                                    break
+                                else
+                                    show_message "Could not clear hidden games list." 2
+                                    return 1
+                                fi
+                                ;;
+                            2)
+                                continue
+                                ;;
+                            *)
+                                return 0
+                                ;;
+                        esac
+                        ;;
+                    6)
+                        # Ignore START button; stay on prompt
+                        continue
+                        ;;
+                    *)
+                        return 0
+                        ;;
+                esac
+            done
+        else
+            show_message "All games are hidden." 3
+            return 0
+        fi
     fi
 
     build_console_list "$ROM_LIST" "$CONSOLE_LIST"
@@ -1221,7 +1412,7 @@ main() {
         esac
     done
 
-    rm -f /tmp/stay_awake "$ROM_LIST" "$ROM_LIST_TMP" "$CONSOLE_LIST" "$SHUFFLE_LIST" "$MENU_INPUT" "$MENU_OUTPUT"
+    rm -f /tmp/stay_awake "$ROM_LIST" "$ALL_ROM_LIST" "$ROM_LIST_TMP" "$CONSOLE_LIST" "$SHUFFLE_LIST" "$MENU_INPUT" "$MENU_OUTPUT"
 
     add_game_to_recents "$FILE" "$ROM_ALIAS"
     stop_presenter
