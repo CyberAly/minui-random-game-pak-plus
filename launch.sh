@@ -93,10 +93,13 @@ HAS_LIST_BIN=0
 RA_ENABLED=0
 RA_CACHE_DIR="$USERDATA_PATH/$PAK_NAME/ra_cache"
 HIDDEN_GAMES_FILE="$USERDATA_PATH/$PAK_NAME/hidden_games.txt"
+RESUME_GAME_FILE="$USERDATA_PATH/$PAK_NAME/resume_game.txt"
 RA_DISPLAY=""
 RA_STATUS=""
 RA_TOTAL=0
 RA_HAS_ACHIEVEMENTS=0
+RA_OFFLINE_READY=0
+RA_NEEDS_WIFI=0
 FILTER_CONSOLE=""
 FILTER_RA_ONLY=0
 
@@ -140,6 +143,8 @@ lookup_retroachievements() {
     RA_STATUS=""
     RA_TOTAL=0
     RA_HAS_ACHIEVEMENTS=0
+    RA_OFFLINE_READY=0
+    RA_NEEDS_WIFI=0
 
     if [ "$RA_ENABLED" -ne 1 ]; then
         return 0
@@ -193,13 +198,15 @@ EOF
                 RA_HAS_ACHIEVEMENTS=1
             fi
             if [ "$ra_offline_ready" = "1" ]; then
+                RA_OFFLINE_READY=1
                 if [ "$ra_pending" -gt 0 ] 2>/dev/null; then
                     RA_DISPLAY="RA: ${ra_earned}/${ra_total}\nRA Offline Ready (${ra_pending} Unsynced)"
                 else
                     RA_DISPLAY="RA: ${ra_earned}/${ra_total}\nRA Offline Ready"
                 fi
             else
-                RA_DISPLAY="RA: ${ra_earned}/${ra_total}\nWiFi Required for RA"
+                RA_NEEDS_WIFI=1
+                RA_DISPLAY="RA: ${ra_earned}/${ra_total}"
             fi
             ;;
         none)
@@ -212,11 +219,16 @@ EOF
             RA_DISPLAY="RA Unsupported"
             ;;
         wifi_required)
+            if [ "$ra_offline_ready" = "1" ]; then
+                RA_OFFLINE_READY=1
+            else
+                RA_NEEDS_WIFI=1
+            fi
             if [ "$RA_TOTAL" -ge 1 ] 2>/dev/null; then
                 RA_HAS_ACHIEVEMENTS=1
-                RA_DISPLAY="RA: ${ra_total} Achievements\nWiFi Required for RA"
+                RA_DISPLAY="RA: ${ra_total} Achievements"
             else
-                RA_DISPLAY="WiFi Required for RA"
+                RA_DISPLAY="RA: Disconnected"
             fi
             ;;
         auth_invalid)
@@ -501,6 +513,151 @@ confirm_clear_hidden_games() {
                 ;;
         esac
     done
+
+    return 0
+}
+
+is_internet_connected() {
+    check_url="${RA_API_URL:-https://retroachievements.org/dorequest.php}"
+    if ! command -v curl >/dev/null 2>&1; then
+        return 1
+    fi
+    curl -s -k -o /dev/null --connect-timeout 3 -m 5 --head "$check_url" >/dev/null 2>&1
+}
+
+confirm_offline_play() {
+    while true; do
+        stop_presenter
+        "$PRESENTER_BIN" \
+            --message "You are not connected to the internet. You will need to connect during your first launch to download the achievements list, or you won't be able to earn achievements. Play anyway?" \
+            --message-alignment middle \
+            --show-hardware-group \
+            --confirm-button A --confirm-text "PLAY" --confirm-show \
+            --cancel-button B --cancel-text "EXIT" --cancel-show \
+            --timeout 0
+        prompt_rc=$?
+
+        case "$prompt_rc" in
+            0)
+                return 0
+                ;;
+            2)
+                return 2
+                ;;
+            6)
+                # Ignore START button; stay on warning prompt
+                ;;
+            *)
+                return 3
+                ;;
+        esac
+    done
+}
+
+save_resume_game() {
+    target_file="$1"
+    [ -n "$target_file" ] || return 1
+
+    rel_path="$(get_rom_rel_path "$target_file")"
+    [ -n "$rel_path" ] || return 1
+
+    mkdir -p "$(dirname "$RESUME_GAME_FILE")" || return 1
+    tmp_resume="${RESUME_GAME_FILE}.tmp.$$"
+    if {
+        printf 'rom=%s\n' "$rel_path"
+        if [ -n "$FILTER_CONSOLE" ]; then
+            printf 'filter_console=%s\n' "$FILTER_CONSOLE"
+        fi
+        if [ "$FILTER_RA_ONLY" -eq 1 ]; then
+            printf 'filter_ra_only=1\n'
+        fi
+    } >"$tmp_resume"; then
+        mv "$tmp_resume" "$RESUME_GAME_FILE"
+    else
+        rm -f "$tmp_resume"
+        return 1
+    fi
+}
+
+restore_resume_game() {
+    if [ ! -f "$RESUME_GAME_FILE" ]; then
+        return 1
+    fi
+    if [ ! -s "$RESUME_GAME_FILE" ]; then
+        rm -f "$RESUME_GAME_FILE"
+        return 1
+    fi
+
+    resume_rom=""
+    resume_console=""
+    resume_ra_only="0"
+    while IFS= read -r line || [ -n "$line" ]; do
+        line="$(printf '%s' "$line" | tr -d '\r')"
+        case "$line" in
+            rom=*) resume_rom="${line#rom=}" ;;
+            filter_console=*) resume_console="${line#filter_console=}" ;;
+            filter_ra_only=*) resume_ra_only="${line#filter_ra_only=}" ;;
+        esac
+    done <"$RESUME_GAME_FILE"
+
+    rm -f "$RESUME_GAME_FILE"
+
+    [ -n "$resume_rom" ] || return 1
+    resume_rel="$(get_rom_rel_path "$resume_rom")"
+    [ -n "$resume_rel" ] || return 1
+
+    match_info="$(SD_ROOT="${SDCARD_PATH%/}" TARGET_REL="$resume_rel" awk '
+    function norm(p,    sd, prefix) {
+        sub(/\r$/, "", p)
+        sd = ENVIRON["SD_ROOT"]
+        prefix = sd "/"
+        if (sd != "" && index(p, prefix) == 1) {
+            p = substr(p, length(prefix) + 1)
+        }
+        while (substr(p, 1, 1) == "/") {
+            p = substr(p, 2)
+        }
+        return p
+    }
+    BEGIN {
+        target = ENVIRON["TARGET_REL"]
+    }
+    {
+        if (norm($0) == target) {
+            printf "%d\t%s\n", NR, $0
+            exit 0
+        }
+    }' "$ROM_LIST")"
+
+    [ -n "$match_info" ] || return 1
+
+    tab_char="$(printf '\t')"
+    cand_index="${match_info%%"$tab_char"*}"
+    cand_file="${match_info#*"$tab_char"}"
+
+    [ -f "$cand_file" ] || return 1
+
+    cand_emu_folder="$(get_emu_folder "$cand_file")"
+    cand_emu_name="$(get_emu_name "$cand_emu_folder")"
+    cand_emu_path="$(get_emu_path "$cand_emu_name" || true)"
+    [ -n "$cand_emu_path" ] || return 1
+
+    PREV_INDEX="$cand_index"
+    FILE="$cand_file"
+    EMU_FOLDER="$cand_emu_folder"
+    EMU_NAME="$cand_emu_name"
+    EMU_PATH="$cand_emu_path"
+    ROM_ALIAS="$(get_rom_alias "$FILE")"
+    SYSTEM_NAME="$(get_system_name "$EMU_FOLDER")"
+    COVER_ART="$(get_cover_art "$FILE" || true)"
+    lookup_retroachievements "$FILE" "$EMU_NAME"
+
+    if [ -n "$resume_console" ] && [ "$(get_console_option_index "$resume_console")" -gt 0 ] 2>/dev/null; then
+        FILTER_CONSOLE="$resume_console"
+    fi
+    if [ "$resume_ra_only" = "1" ] && [ "$RA_ENABLED" -eq 1 ]; then
+        FILTER_RA_ONLY=1
+    fi
 
     return 0
 }
@@ -1066,6 +1223,11 @@ show_more_options_menu() {
                             SYSTEM_NAME=""
                             COVER_ART=""
                             RA_DISPLAY=""
+                            RA_STATUS=""
+                            RA_TOTAL=0
+                            RA_HAS_ACHIEVEMENTS=0
+                            RA_OFFLINE_READY=0
+                            RA_NEEDS_WIFI=0
                             PREV_INDEX=""
                             if [ "$TOTAL" -eq 0 ]; then
                                 show_message "Hidden: ${hidden_title}\nAll games are hidden." 3
@@ -1147,6 +1309,11 @@ roll_random_game() {
     fi
 
     SAVED_RA_DISPLAY="$RA_DISPLAY"
+    SAVED_RA_STATUS="$RA_STATUS"
+    SAVED_RA_TOTAL="$RA_TOTAL"
+    SAVED_RA_HAS_ACHIEVEMENTS="$RA_HAS_ACHIEVEMENTS"
+    SAVED_RA_OFFLINE_READY="$RA_OFFLINE_READY"
+    SAVED_RA_NEEDS_WIFI="$RA_NEEDS_WIFI"
     if [ -n "$FILTER_CONSOLE" ] && [ "$FILTER_RA_ONLY" -eq 1 ]; then
         show_message "Finding a ${FILTER_CONSOLE} game with RetroAchievements..."
     elif [ "$FILTER_RA_ONLY" -eq 1 ]; then
@@ -1216,9 +1383,19 @@ roll_random_game() {
     fi
 
     RA_DISPLAY="$SAVED_RA_DISPLAY"
+    RA_STATUS="$SAVED_RA_STATUS"
+    RA_TOTAL="$SAVED_RA_TOTAL"
+    RA_HAS_ACHIEVEMENTS="$SAVED_RA_HAS_ACHIEVEMENTS"
+    RA_OFFLINE_READY="$SAVED_RA_OFFLINE_READY"
+    RA_NEEDS_WIFI="$SAVED_RA_NEEDS_WIFI"
     if [ "$AUTH_FAILED" -eq 1 ]; then
         FILTER_RA_ONLY=0
         RA_DISPLAY=""
+        RA_STATUS=""
+        RA_TOTAL=0
+        RA_HAS_ACHIEVEMENTS=0
+        RA_OFFLINE_READY=0
+        RA_NEEDS_WIFI=0
         show_message "RetroAchievements login invalid.\nRA filter disabled." 3
     elif [ "$FILTER_RA_ONLY" -eq 1 ] && [ "$SAW_WIFI_REQUIRED" -eq 1 ]; then
         FILTER_RA_ONLY=0
@@ -1280,7 +1457,11 @@ main() {
 
     init_retroachievements
 
-    show_message "Finding a random game..."
+    if [ -s "$RESUME_GAME_FILE" ]; then
+        show_message "Loading previous game..."
+    else
+        show_message "Finding a random game..."
+    fi
     build_rom_list "$SDCARD_PATH/Roms" "$ROM_LIST"
 
     TOTAL="$(wc -l <"$ROM_LIST" | tr -d '[:space:]')"
@@ -1355,6 +1536,10 @@ main() {
     ROLL_COUNTER=0
     NEED_ROLL=1
 
+    if restore_resume_game; then
+        NEED_ROLL=0
+    fi
+
     while true; do
         if [ "$NEED_ROLL" -eq 1 ]; then
             PREV_ACTIVE_FILTERS="$(active_filter_count)"
@@ -1378,6 +1563,24 @@ main() {
 
         case "$EXIT_CODE" in
             0)
+                if [ "$RA_ENABLED" -eq 1 ] && [ "$RA_NEEDS_WIFI" -eq 1 ]; then
+                    if ! is_internet_connected; then
+                        confirm_offline_play
+                        OFFLINE_RC=$?
+                        case "$OFFLINE_RC" in
+                            0)
+                                break
+                                ;;
+                            2)
+                                save_resume_game "$FILE"
+                                return 0
+                                ;;
+                            *)
+                                return 0
+                                ;;
+                        esac
+                    fi
+                fi
                 break
                 ;;
             4)

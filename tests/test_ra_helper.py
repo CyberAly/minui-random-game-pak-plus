@@ -469,15 +469,16 @@ def test_launch_sh_formatting() -> None:
         fake_bin = tmpdir / "bin"
         fake_bin.mkdir()
         cases = [
-            ("status=ok\nearned=34\ntotal=50\npending=0\noffline_ready=1", r"RA: 34/50\nRA Offline Ready", "1"),
-            ("status=ok\nearned=36\ntotal=50\npending=2\noffline_ready=1", r"RA: 36/50\nRA Offline Ready (2 Unsynced)", "1"),
-            ("status=ok\nearned=12\ntotal=40\npending=0\noffline_ready=0", r"RA: 12/40\nWiFi Required for RA", "1"),
-            ("status=none\ngame_id=2002\ntotal=0", "RA None", "1"),
-            ("status=incompatible\ngame_id=1000007777\ntotal=0", "RA Incompatible ROM", "1"),
-            ("status=unsupported\ngame_id=0", "RA Unsupported", "1"),
-            ("status=wifi_required", "WiFi Required for RA", "1"),
-            ("status=auth_invalid", "", "0"),
-            ("status=disabled", "", "1"),
+            ("status=ok\nearned=34\ntotal=50\npending=0\noffline_ready=1", r"RA: 34/50\nRA Offline Ready", "1", "0"),
+            ("status=ok\nearned=36\ntotal=50\npending=2\noffline_ready=1", r"RA: 36/50\nRA Offline Ready (2 Unsynced)", "1", "0"),
+            ("status=ok\nearned=12\ntotal=40\npending=0\noffline_ready=0", "RA: 12/40", "1", "1"),
+            ("status=none\ngame_id=2002\ntotal=0", "RA None", "1", "0"),
+            ("status=incompatible\ngame_id=1000007777\ntotal=0", "RA Incompatible ROM", "1", "0"),
+            ("status=unsupported\ngame_id=0", "RA Unsupported", "1", "0"),
+            ("status=wifi_required\ntotal=30\noffline_ready=0", "RA: 30 Achievements", "1", "1"),
+            ("status=wifi_required", "RA: Disconnected", "1", "1"),
+            ("status=auth_invalid", "", "0", "0"),
+            ("status=disabled", "", "1", "0"),
         ]
 
         # Build a tiny harness that sources only the functions from launch.sh
@@ -487,7 +488,7 @@ def test_launch_sh_formatting() -> None:
         func_end = launch_src.index("build_rom_list()")
         funcs = launch_src[func_start:func_end]
 
-        for idx, (mock_out, expected_display, expected_enabled) in enumerate(cases):
+        for idx, (mock_out, expected_display, expected_enabled, expected_needs_wifi) in enumerate(cases):
             helper = fake_bin / "ra-helper"
             helper.write_text(f"#!/bin/sh\nprintf '%s\\n' '{mock_out}'\n")
             helper.chmod(0o755)
@@ -498,14 +499,16 @@ def test_launch_sh_formatting() -> None:
                 f"RA_CACHE_DIR='{tmpdir}/cache'\n"
                 "RA_ENABLED=1\n"
                 "RA_DISPLAY=''\n"
+                "RA_NEEDS_WIFI=0\n"
                 f"{funcs}\n"
                 "lookup_retroachievements '/rom.gba' 'GBA'\n"
-                "printf 'DISPLAY=%s\\nENABLED=%s\\n' \"$RA_DISPLAY\" \"$RA_ENABLED\"\n"
+                "printf 'DISPLAY=%s\\nENABLED=%s\\nNEEDS_WIFI=%s\\n' \"$RA_DISPLAY\" \"$RA_ENABLED\" \"$RA_NEEDS_WIFI\"\n"
             )
             proc = subprocess.run(["sh", "-c", script], capture_output=True, text=True, check=True)
             lines = dict(line.split("=", 1) for line in proc.stdout.splitlines() if "=" in line)
             assert lines["DISPLAY"] == expected_display, f"Case {idx}: got {lines['DISPLAY']!r}, expected {expected_display!r}"
             assert lines["ENABLED"] == expected_enabled, f"Case {idx}: got ENABLED={lines['ENABLED']!r}, expected {expected_enabled!r}"
+            assert lines["NEEDS_WIFI"] == expected_needs_wifi, f"Case {idx}: got NEEDS_WIFI={lines['NEEDS_WIFI']!r}, expected {expected_needs_wifi!r}"
         print("  PASS (launch.sh formatting & auth disable)")
     finally:
         shutil.rmtree(tmpdir, ignore_errors=True)
