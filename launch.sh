@@ -1,7 +1,61 @@
 #!/bin/sh
-PAK_DIR="$(dirname "$0")"
+PAK_DIR="$(cd "$(dirname "$0")" && pwd)"
 PAK_NAME="$(basename "$PAK_DIR")"
 PAK_NAME="${PAK_NAME%.*}"
+if [ -z "$PAK_NAME" ]; then
+    PAK_NAME="Random Game"
+fi
+
+print_usage() {
+    cat <<'EOF'
+Usage: launch.sh (invoked automatically by MinUI/NextUI on a handheld)
+
+launch.sh is the handheld pak entry point. MinUI/NextUI normally exports the
+required environment variables before running it.
+
+To build and deploy this pak to your handheld from a computer, use:
+  ./scripts/deploy.sh --help
+
+Required environment variables when running launch.sh manually:
+  PLATFORM       Target platform (h700, miyoomini, my282, my355, rg35xxplus, tg5040, tg5050)
+  SDCARD_PATH    Path to the SD card root (e.g., /mnt/SDCARD)
+  LOGS_PATH      Directory for pak log files (e.g., /mnt/SDCARD/.userdata/tg5040/logs)
+  USERDATA_PATH  Directory for pak user data (e.g., /mnt/SDCARD/.userdata/tg5040)
+
+Example:
+  PLATFORM=tg5040 \
+  SDCARD_PATH=/mnt/SDCARD \
+  LOGS_PATH=/mnt/SDCARD/.userdata/tg5040/logs \
+  USERDATA_PATH=/mnt/SDCARD/.userdata/tg5040 \
+  ./launch.sh
+EOF
+}
+
+case "${1:-}" in
+    -h | --help)
+        print_usage
+        exit 0
+        ;;
+esac
+
+MISSING_VARS=""
+[ -n "${PLATFORM:-}" ] || MISSING_VARS="${MISSING_VARS:+$MISSING_VARS, }PLATFORM"
+[ -n "${SDCARD_PATH:-}" ] || MISSING_VARS="${MISSING_VARS:+$MISSING_VARS, }SDCARD_PATH"
+[ -n "${LOGS_PATH:-}" ] || MISSING_VARS="${MISSING_VARS:+$MISSING_VARS, }LOGS_PATH"
+[ -n "${USERDATA_PATH:-}" ] || MISSING_VARS="${MISSING_VARS:+$MISSING_VARS, }USERDATA_PATH"
+
+if [ -n "$MISSING_VARS" ]; then
+    echo "Error: Missing required MinUI/NextUI environment variable(s): $MISSING_VARS" >&2
+    echo "" >&2
+    print_usage >&2
+    exit 1
+fi
+
+if ! mkdir -p "$LOGS_PATH" 2>/dev/null || [ ! -w "$LOGS_PATH" ]; then
+    echo "Error: LOGS_PATH ('$LOGS_PATH') is not a writable directory." >&2
+    exit 1
+fi
+
 set -x
 
 rm -f "$LOGS_PATH/$PAK_NAME.txt"

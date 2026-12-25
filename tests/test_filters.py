@@ -693,8 +693,56 @@ def test_minui_shows_console_only_in_filters() -> None:
     print("  PASS (MinUI Console-only Filters menu)")
 
 
+def test_missing_env_vars_and_help() -> None:
+    print("=== Testing missing env vars error, --help, and relative ./launch.sh ===")
+    clean_env = {k: v for k, v in os.environ.items() if k not in ("PLATFORM", "SDCARD_PATH", "LOGS_PATH", "USERDATA_PATH")}
+
+    # Running ./launch.sh without MinUI env vars should fail cleanly with guidance
+    proc = subprocess.run(
+        ["sh", "./launch.sh"],
+        cwd=str(REPO_ROOT),
+        env=clean_env,
+        capture_output=True,
+        text=True,
+        timeout=10,
+    )
+    assert proc.returncode == 1, f"Expected exit code 1, got {proc.returncode}"
+    assert "Missing required MinUI/NextUI environment variable(s): PLATFORM, SDCARD_PATH, LOGS_PATH, USERDATA_PATH" in proc.stderr, proc.stderr
+    assert "./scripts/deploy.sh --help" in proc.stderr, proc.stderr
+    assert "/.txt" not in proc.stderr, proc.stderr
+
+    # Partial env vars should report only the missing ones
+    partial_env = clean_env.copy()
+    partial_env["PLATFORM"] = "tg5040"
+    partial_env["SDCARD_PATH"] = "/tmp/fake_sd"
+    proc_partial = subprocess.run(
+        ["sh", "./launch.sh"],
+        cwd=str(REPO_ROOT),
+        env=partial_env,
+        capture_output=True,
+        text=True,
+        timeout=10,
+    )
+    assert proc_partial.returncode == 1, f"Expected exit code 1, got {proc_partial.returncode}"
+    assert "Missing required MinUI/NextUI environment variable(s): LOGS_PATH, USERDATA_PATH" in proc_partial.stderr, proc_partial.stderr
+
+    # --help should exit 0 and print usage to stdout
+    proc_help = subprocess.run(
+        ["sh", "./launch.sh", "--help"],
+        cwd=str(REPO_ROOT),
+        env=clean_env,
+        capture_output=True,
+        text=True,
+        timeout=10,
+    )
+    assert proc_help.returncode == 0, f"Expected exit code 0 for --help, got {proc_help.returncode}"
+    assert "Required environment variables" in proc_help.stdout, proc_help.stdout
+    print("  PASS (missing env vars & --help)")
+
+
 def main() -> int:
     test_syntax_and_deploy_dry_run()
+    test_missing_env_vars_and_help()
     test_console_filter_only_and_populated_consoles()
     test_combined_console_and_ra_filter_and_reset()
     test_console_with_no_ra_keeps_console_filter()
