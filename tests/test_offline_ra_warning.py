@@ -20,6 +20,10 @@ EXPECTED_WARNING = (
     "You are not connected to the internet. You will need to connect during your first launch "
     "to download the achievements list, or you won't be able to earn achievements. Play anyway?"
 )
+EXPECTED_WIFI_DISABLED_WARNING = (
+    "Wi-Fi is disabled in NextUI Settings. NextUI will launch in offline mode and won't download "
+    "achievements for this game. Enable Wi-Fi in NextUI Settings first, or play anyway?"
+)
 
 
 def make_fake_presenter_with_hw(bin_path: Path, state_dir: Path) -> None:
@@ -128,6 +132,7 @@ class OfflineSandbox:
         nextui: bool = True,
         ra_enabled: bool = True,
         online: bool = False,
+        wifi_enabled: bool | None = True,
     ) -> None:
         self.tmpdir = Path(tempfile.mkdtemp(prefix="offline_ra_test_"))
         self.pak_dir = self.tmpdir / "Random Game.pak"
@@ -137,6 +142,7 @@ class OfflineSandbox:
         self.state_dir = self.tmpdir / "state"
         self.resume_file = self.userdata / "Random Game" / "resume_game.txt"
         self.hidden_file = self.userdata / "Random Game" / "hidden_games.txt"
+        self.settings_file = self.sdcard / ".userdata" / "shared" / "minuisettings.txt"
 
         for d in [self.pak_dir, self.sdcard / "Roms", self.logs_dir, self.userdata, self.state_dir]:
             d.mkdir(parents=True, exist_ok=True)
@@ -145,9 +151,7 @@ class OfflineSandbox:
         (self.pak_dir / "launch.sh").chmod(0o755)
 
         if nextui:
-            settings = self.sdcard / ".userdata" / "shared" / "minuisettings.txt"
-            settings.parent.mkdir(parents=True, exist_ok=True)
-            settings.write_text("raEnable=1\nraAuthenticated=1\nraUsername=alice\nraToken=tok\n", encoding="utf-8")
+            self.set_wifi_enabled(wifi_enabled)
 
         (self.sdcard / ".userdata" / "shared" / ".minui").mkdir(parents=True, exist_ok=True)
 
@@ -171,6 +175,14 @@ class OfflineSandbox:
         make_fake_curl(plat_bin / "curl", self.state_dir)
         self.set_online(online)
         self.set_ra_responses(ra_responses or {}, enabled=ra_enabled)
+
+    def set_wifi_enabled(self, wifi_enabled: bool | None) -> None:
+        self.settings_file.parent.mkdir(parents=True, exist_ok=True)
+        lines = []
+        if wifi_enabled is not None:
+            lines.append(f"wifi={'1' if wifi_enabled else '0'}")
+        lines.extend(["raEnable=1", "raAuthenticated=1", "raUsername=alice", "raToken=tok"])
+        self.settings_file.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
     def set_online(self, online: bool) -> None:
         (self.state_dir / "online.txt").write_text("1" if online else "0", encoding="utf-8")
@@ -574,6 +586,116 @@ def test_real_curl_connectivity_check() -> None:
         env.cleanup()
 
 
+def test_nextui_wifi_disabled_warns_even_when_online_and_resumes_after_enabling() -> None:
+    print("=== Testing NextUI wifi=0 warns even when OS is online, skips curl, and resumes after enabling ===")
+    env = OfflineSandbox(
+        {"Game Boy Color (GBC)": ["LEGO Island 2 (Europe).gbc", "Pokemon Crystal (USA).gbc"]},
+        ra_responses={
+            "LEGO Island 2 (Europe).gbc": {"status": "ok", "earned": 0, "total": 13, "pending": 0, "offline_ready": 0},
+            "Pokemon Crystal (USA).gbc": {"status": "ok", "earned": 4, "total": 50, "pending": 0, "offline_ready": 0},
+        },
+        online=True,
+        wifi_enabled=False,
+    )
+    try:
+        # Session 1: OS curl would succeed, but NextUI wifi=0 -> warns without calling curl; B exits & saves resume
+        res1 = env.run_session(presenter_actions=[0, 2])
+        assert res1["returncode"] == 0, res1["log_text"]
+        assert res1["launched"] == ""
+        assert res1["curl_log"] == [], f"Should skip curl when NextUI wifi=0, got {res1['curl_log']}"
+        assert env.resume_file.exists()
+
+        interactive1 = [e for e in res1["presenter_log"] if e["timeout"] == "0"]
+        assert len(interactive1) == 2, f"Expected preview + wifi disabled warning, got {interactive1}"
+        assert interactive1[1]["message"] == EXPECTED_WIFI_DISABLED_WARNING, interactive1[1]["message"]
+        assert interactive1[1]["confirm_button"] == "A"
+        assert interactive1[1]["confirm_text"] == "PLAY"
+        assert interactive1[1]["cancel_button"] == "B"
+        assert interactive1[1]["cancel_text"] == "EXIT"
+        assert interactive1[1]["show_hardware_group"] is True
+        picked_title = extract_title(interactive1[0]["message"])
+
+        # Session 2: User turns wifi=1 in NextUI Settings -> relaunch restores exact game & plays directly
+        env.set_wifi_enabled(True)
+        res2 = env.run_session(presenter_actions=[0])
+        assert res2["returncode"] == 0, res2["log_text"]
+        interactive2 = [e for e in res2["presenter_log"] if e["timeout"] == "0"]
+        assert len(interactive2) == 1, f"Expected direct launch once wifi=1 & online, got {interactive2}"
+        assert extract_title(interactive2[0]["message"]) == picked_title
+        assert len(res2["curl_log"]) == 1, f"Expected curl connectivity check once wifi=1, got {res2['curl_log']}"
+        assert picked_title in res2["launched"], res2["launched"]
+        assert not env.resume_file.exists()
+
+        # Session 3: wifi=0 + pressing A plays anyway without saving resume_game.txt
+        env.set_wifi_enabled(False)
+        res3 = env.run_session(presenter_actions=[0, 0])
+        assert res3["returncode"] == 0, res3["log_text"]
+        interactive3 = [e for e in res3["presenter_log"] if e["timeout"] == "0"]
+        assert len(interactive3) == 2
+        assert interactive3[1]["message"] == EXPECTED_WIFI_DISABLED_WARNING
+        assert res3["launched"] != ""
+        assert not env.resume_file.exists()
+        print("  PASS (NextUI wifi=0 warns even when OS online, B saves resume, A plays anyway)")
+    finally:
+        env.cleanup()
+
+
+def test_nextui_wifi_setting_edge_cases() -> None:
+    print("=== Testing missing wifi=, wifi=0 with offline_ready=1, and CRLF/duplicate wifi= lines ===")
+    # 1. Missing wifi= line defaults to disabled (matching NextUI CFG_DEFAULT_WIFI = false)
+    env_missing = OfflineSandbox(
+        {"Game Boy Color (GBC)": ["LEGO Island 2 (Europe).gbc"]},
+        ra_responses={
+            "LEGO Island 2 (Europe).gbc": {"status": "ok", "earned": 0, "total": 13, "pending": 0, "offline_ready": 0}
+        },
+        online=True,
+        wifi_enabled=None,
+    )
+    try:
+        res = env_missing.run_session(presenter_actions=[0, 2])
+        assert res["returncode"] == 0, res["log_text"]
+        interactive = [e for e in res["presenter_log"] if e["timeout"] == "0"]
+        assert len(interactive) == 2
+        assert interactive[1]["message"] == EXPECTED_WIFI_DISABLED_WARNING
+        assert res["curl_log"] == []
+        assert env_missing.resume_file.exists()
+
+        # 2. CRLF + duplicate wifi= entries (last entry wifi=1 wins, wifiDiagnostics=0 ignored)
+        env_missing.resume_file.unlink()
+        env_missing.settings_file.write_bytes(
+            b"wifi=0\r\nwifiDiagnostics=0\r\nwifi=1\r\nraEnable=1\r\nraAuthenticated=1\r\nraUsername=alice\r\nraToken=tok\r\n"
+        )
+        res_crlf = env_missing.run_session(presenter_actions=[0])
+        assert res_crlf["returncode"] == 0, res_crlf["log_text"]
+        interactive_crlf = [e for e in res_crlf["presenter_log"] if e["timeout"] == "0"]
+        assert len(interactive_crlf) == 1, f"Expected no warning for CRLF wifi=1, got {interactive_crlf}"
+        assert len(res_crlf["curl_log"]) == 1
+        assert res_crlf["launched"].endswith("LEGO Island 2 (Europe).gbc")
+    finally:
+        env_missing.cleanup()
+
+    # 3. wifi=0 with offline_ready=1 launches straight in with NO warning
+    env_cached = OfflineSandbox(
+        {"Game Boy Color (GBC)": ["Cached Game (USA).gbc"]},
+        ra_responses={
+            "Cached Game (USA).gbc": {"status": "ok", "earned": 2, "total": 10, "pending": 0, "offline_ready": 1}
+        },
+        online=False,
+        wifi_enabled=False,
+    )
+    try:
+        res_cached = env_cached.run_session(presenter_actions=[0])
+        assert res_cached["returncode"] == 0, res_cached["log_text"]
+        interactive_cached = [e for e in res_cached["presenter_log"] if e["timeout"] == "0"]
+        assert len(interactive_cached) == 1, f"Expected no warning for offline_ready=1, got {interactive_cached}"
+        assert res_cached["curl_log"] == []
+        assert res_cached["launched"].endswith("Cached Game (USA).gbc")
+    finally:
+        env_cached.cleanup()
+
+    print("  PASS (missing wifi=, CRLF/duplicate wifi=1, and wifi=0 + offline_ready=1)")
+
+
 def main() -> int:
     test_online_play_goes_straight_into_game_without_warning()
     test_offline_play_shows_warning_and_a_launches_game()
@@ -581,6 +703,8 @@ def main() -> int:
     test_no_warning_for_offline_ready_or_non_ra_games()
     test_resume_preserves_active_filters_and_handles_missing_rom()
     test_failed_filter_search_preserves_needs_wifi_state()
+    test_nextui_wifi_disabled_warns_even_when_online_and_resumes_after_enabling()
+    test_nextui_wifi_setting_edge_cases()
     test_real_curl_connectivity_check()
     test_busybox_ash_compatibility()
     print("\nALL OFFLINE RA WARNING TESTS PASSED!")

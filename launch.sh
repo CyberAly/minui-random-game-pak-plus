@@ -517,6 +517,28 @@ confirm_clear_hidden_games() {
     return 0
 }
 
+is_nextui_wifi_enabled() {
+    settings_file="$SDCARD_PATH/.userdata/shared/minuisettings.txt"
+    [ -f "$settings_file" ] || return 1
+
+    awk '
+    BEGIN { enabled = 0 }
+    {
+        sub(/\r$/, "")
+        if ($0 ~ /^wifi=/) {
+            val = substr($0, 6)
+            sub(/[[:space:]]*$/, "", val)
+            if (val == "1" || tolower(val) == "true") {
+                enabled = 1
+            } else {
+                enabled = 0
+            }
+        }
+    }
+    END { exit (enabled ? 0 : 1) }
+    ' "$settings_file"
+}
+
 is_internet_connected() {
     check_url="${RA_API_URL:-https://retroachievements.org/dorequest.php}"
     if ! command -v curl >/dev/null 2>&1; then
@@ -526,10 +548,11 @@ is_internet_connected() {
 }
 
 confirm_offline_play() {
+    warning_msg="${1:-You are not connected to the internet. You will need to connect during your first launch to download the achievements list, or you won't be able to earn achievements. Play anyway?}"
     while true; do
         stop_presenter
         "$PRESENTER_BIN" \
-            --message "You are not connected to the internet. You will need to connect during your first launch to download the achievements list, or you won't be able to earn achievements. Play anyway?" \
+            --message "$warning_msg" \
             --message-alignment middle \
             --show-hardware-group \
             --confirm-button A --confirm-text "PLAY" --confirm-show \
@@ -1564,8 +1587,14 @@ main() {
         case "$EXIT_CODE" in
             0)
                 if [ "$RA_ENABLED" -eq 1 ] && [ "$RA_NEEDS_WIFI" -eq 1 ]; then
-                    if ! is_internet_connected; then
-                        confirm_offline_play
+                    offline_warning_msg=""
+                    if ! is_nextui_wifi_enabled; then
+                        offline_warning_msg="Wi-Fi is disabled in NextUI Settings. NextUI will launch in offline mode and won't download achievements for this game. Enable Wi-Fi in NextUI Settings first, or play anyway?"
+                    elif ! is_internet_connected; then
+                        offline_warning_msg="You are not connected to the internet. You will need to connect during your first launch to download the achievements list, or you won't be able to earn achievements. Play anyway?"
+                    fi
+                    if [ -n "$offline_warning_msg" ]; then
+                        confirm_offline_play "$offline_warning_msg"
                         OFFLINE_RC=$?
                         case "$OFFLINE_RC" in
                             0)
