@@ -43,6 +43,9 @@ jobs:
         run: |
           make -C src/ra-helper host
           python3 tests/test_ra_helper.py
+          python3 tests/test_filters.py
+          python3 tests/test_hidden_games.py
+          python3 tests/test_offline_ra_warning.py
 
       - name: Get Pak Name
         id: pak-name

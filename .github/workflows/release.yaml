@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
     inputs:
       bump_type:
-        description: "Bump type"
+        description: "Bump type (ignored if explicit version is set)"
         default: "patch"
         required: true
         type: choice
@@ -14,6 +14,11 @@ on:
           - patch
           - minor
           - major
+      version:
+        description: "Optional explicit version (e.g. v1.0.0)"
+        required: false
+        default: ""
+        type: string
 
 permissions:
   attestations: write
@@ -25,7 +30,8 @@ jobs:
     name: version
     runs-on: ubuntu-24.04
     outputs:
-      version: ${{ steps.next-tag.outputs.version }}
+      tag: ${{ steps.next-tag.outputs.tag }}
+      pak_version: ${{ steps.next-tag.outputs.pak_version }}
 
     steps:
       - name: Checkout
@@ -33,17 +39,56 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Get Latest Tag
-        id: latest-tag
-        run: |
-          echo GIT_LATEST_TAG="$(git describe --tags "$(git rev-list --tags --max-count=1)")" >>"$GITHUB_OUTPUT"
-
       - name: Compute Next Tag
         id: next-tag
-        uses: docker://ghcr.io/dokku/semver-generator:latest
-        with:
-          bump: ${{ github.event.inputs.bump_type }}
-          input: ${{ steps.latest-tag.outputs.GIT_LATEST_TAG }}
+        env:
+          EXPLICIT_VERSION: ${{ github.event.inputs.version }}
+          BUMP_TYPE: ${{ github.event.inputs.bump_type }}
+        run: |
+          python3 - <<'PY' >>"$GITHUB_OUTPUT"
+          import os, re, subprocess, sys
+
+          explicit = os.environ.get("EXPLICIT_VERSION", "").strip()
+          bump = os.environ.get("BUMP_TYPE", "patch").strip()
+
+          if explicit:
+              bare = explicit.lstrip("v")
+              if not re.fullmatch(r"\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?", bare):
+                  sys.exit(f"Invalid explicit version: {explicit}")
+              tag = f"v{bare}"
+              pak_version = bare
+          else:
+              rev = subprocess.run(
+                  ["git", "rev-list", "--tags", "--max-count=1"],
+                  capture_output=True,
+                  text=True,
+              ).stdout.strip()
+              if rev:
+                  latest = subprocess.run(
+                      ["git", "describe", "--tags", rev],
+                      capture_output=True,
+                      text=True,
+                      check=True,
+                  ).stdout.strip()
+              else:
+                  latest = "v0.0.0"
+
+              m = re.match(r"^v?(\d+)\.(\d+)\.(\d+)", latest)
+              if not m:
+                  sys.exit(f"Could not parse latest tag: {latest}")
+              major, minor, patch = (int(x) for x in m.groups())
+              if bump == "major":
+                  major, minor, patch = major + 1, 0, 0
+              elif bump == "minor":
+                  minor, patch = minor + 1, 0
+              else:
+                  patch += 1
+              pak_version = f"{major}.{minor}.{patch}"
+              tag = f"v{pak_version}"
+
+          print(f"tag={tag}")
+          print(f"pak_version={pak_version}")
+          PY
 
   build:
     name: build
@@ -61,10 +106,23 @@ jobs:
         id: buildx
         uses: docker/setup-buildx-action@v4
 
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq build-essential cmake gcc-arm-linux-gnueabihf
+
       - name: Create release
         run: make clean build release
         env:
-          RELEASE_VERSION: ${{ needs.version.outputs.version }}
+          RELEASE_VERSION: ${{ needs.version.outputs.pak_version }}
+
+      - name: Run tests
+        run: |
+          make -C src/ra-helper host
+          python3 tests/test_ra_helper.py
+          python3 tests/test_filters.py
+          python3 tests/test_hidden_games.py
+          python3 tests/test_offline_ra_warning.py
 
       - name: Get Pak Name
         id: pak-name
@@ -119,12 +177,13 @@ jobs:
           git config --local user.email "action@github.com"
           git config --local user.name "GitHub Action"
           git add pak.json
-          git commit -m "Release $RELEASE_VERSION"
-          git tag "$RELEASE_VERSION"
-          git push origin "$RELEASE_VERSION"
+          git commit -m "Release $TAG"
+          git tag "$TAG"
+          git push origin "$TAG"
           git push origin main
         env:
-          RELEASE_VERSION: ${{ needs.version.outputs.version }}
+          TAG: ${{ needs.version.outputs.tag }}
+          RELEASE_VERSION: ${{ needs.version.outputs.pak_version }}
 
       - name: Release
         uses: softprops/action-gh-release@v3
@@ -132,4 +191,4 @@ jobs:
           files: dist/*
           generate_release_notes: true
           make_latest: "true"
-          tag_name: ${{ needs.version.outputs.version }}
+          tag_name: ${{ needs.version.outputs.tag }}

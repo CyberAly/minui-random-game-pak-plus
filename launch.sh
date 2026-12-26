@@ -3,7 +3,7 @@ PAK_DIR="$(cd "$(dirname "$0")" && pwd)"
 PAK_NAME="$(basename "$PAK_DIR")"
 PAK_NAME="${PAK_NAME%.*}"
 if [ -z "$PAK_NAME" ]; then
-    PAK_NAME="Random Game"
+    PAK_NAME="Random Game Plus"
 fi
 
 print_usage() {

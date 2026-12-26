@@ -6,3 +6,5 @@
 .deploy.env.example export-ignore
 Makefile export-ignore
 scripts export-ignore
+src export-ignore
+tests export-ignore

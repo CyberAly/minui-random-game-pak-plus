@@ -1,20 +1,20 @@
-# minui-random-game-pak-plus
+# Random Game Plus
 
-An enhanced fork of Jose Diaz-Gonzalez's [`minui-random-game-pak`](https://github.com/josegonzalez/minui-random-game-pak) for MinUI and NextUI handhelds—adds an interactive game preview screen with cover art, instant re-rolling, smarter ROM filtering, and a one-command build & deploy script.
+An enhanced fork of Jose Diaz-Gonzalez's [`minui-random-game-pak`](https://github.com/josegonzalez/minui-random-game-pak) for MinUI and NextUI handhelds—adds an interactive game preview screen with cover art, instant re-rolling, optional NextUI RetroAchievements progress & filtering, console filtering, hidden games management, smarter ROM scanning, and a one-command build & deploy script.
 
 > [!NOTE]
 > **AI-Coded Enhancement Notice**
 >
-> This repository is an **AI-coded enhancement** built on top of [`josegonzalez/minui-random-game-pak`](https://github.com/josegonzalez/minui-random-game-pak) (upstream `v0.7.0`). All new features, scripts, and documentation in this fork were created with AI coding assistance and tested on real hardware. Full credit for the original pak concept, platform support, and `minui-presenter` goes to [Jose Diaz-Gonzalez](https://github.com/josegonzalez).
+> **Random Game Plus** (`minui-random-game-pak-plus`) is an **AI-coded enhancement** built on top of [`josegonzalez/minui-random-game-pak`](https://github.com/josegonzalez/minui-random-game-pak) (upstream `v0.7.0`). All new features, scripts, and documentation in this fork were created with AI coding assistance and tested on real hardware. Full credit for the original pak concept, platform support, and `minui-presenter` goes to [Jose Diaz-Gonzalez](https://github.com/josegonzalez).
 
 ## Why Use This Version Over the Original?
 
-The original `minui-random-game.pak` picks a random file from `/Roms` and immediately launches it. This version keeps the same lightweight shell-script footprint while adding quality-of-life improvements:
+The original `Random Game` pak (`minui-random-game-pak`) picks a random file from `/Roms` and immediately launches it. **Random Game Plus** keeps the same lightweight shell-script footprint while adding quality-of-life improvements:
 
 - **Interactive Game Preview with Cover Art**: Before launching, displays the rolled game's title, system name, and box/cover art (if available) with a translucent pill overlay for readability.
 - **Optional NextUI RetroAchievements Preview**: Automatically activates when RetroAchievements is enabled and authenticated in NextUI Settings (no separate login required, invisible no-op on MinUI or when RA is disabled/invalid):
-  - Displays softcore progress (e.g. `RA: 34/50`), whether the game is cached in NextUI for offline play (`RA Offline Ready`, plus pending unsynced count from NextUI's offline ledger), `RA: Disconnected` when offline with no cached count, as well as `RA None` (no official set), `RA Incompatible ROM` (wrong region/version or untested dump), and `RA Unsupported` (unmatched ROM/hash).
-  - If you press `A` (**PLAY**) on a game that requires an internet connection to earn achievements while offline, warns you before launching (`A` to play anyway, `B` to exit to the main menu so you can connect to Wi-Fi—relaunching Random Game returns directly to that same game).
+  - Displays softcore progress (e.g. `RA: 34/50`), whether the game is cached in NextUI for offline play (`RA Offline Ready`, plus pending unsynced count from NextUI's offline ledger), cached achievement totals when offline (`RA: 50 Achievements`), `RA: Disconnected` when offline with no cached count, as well as `RA None` (no official set), `RA Incompatible ROM` (wrong region/version or untested dump), and `RA Unsupported` (unmatched ROM/hash).
+  - If you press `A` (**PLAY**) on a game that requires an internet connection to earn achievements while offline, warns you before launching (`A` to play anyway, `B` to exit to the main menu so you can connect to Wi-Fi—relaunching **Random Game Plus** returns directly to that same game).
   - Shows NextUI's native top-right hardware bar (Wi-Fi status, clock, and battery) so you can immediately tell if you're connected.
   - Uses a small static C helper (`ra-helper`, built with `rcheevos` + `libchdr` + `miniz`) for 100% ROM hashing parity with NextUI across cartridge, archive (`.zip`), arcade, and disc (`.chd`/`.cue`/`.iso`/`.pbp`) systems, with lazy per-roll caching and strictly read-only inspection of NextUI's `.ra/offline/` cache and ledger.
 - **More Options & Filters Menu (`X`)**: Press `X` on the preview screen to open the **More Options** menu (powered by `minui-list`):
@@ -59,7 +59,22 @@ On your handheld, open `Tools > Random Game Plus` (or whatever custom name you d
 
 ---
 
-## Building & Deploying to Your Unit
+## Quick Install (Prebuilt Release)
+
+The easiest way to install **Random Game Plus** (no Docker, CMake, or cross-compilers needed) is to grab the latest prebuilt universal release archive—it already includes binaries for all 7 supported platforms (including TrimUI Brick / Brick Hammer / Smart Pro on `tg5040`) plus prebuilt `ra-helper` binaries for both `arm64` and `arm`.
+
+1. Download **`Random.Game.Plus.pak.zip`** from the [Latest GitHub Release](https://github.com/CyberAly/minui-random-game-pak-plus/releases/latest).
+2. Mount your MinUI/NextUI microSD card on your computer.
+3. Extract the contents of `Random.Game.Plus.pak.zip` into `/Tools/<PLATFORM>/Random Game Plus.pak/` on your SD card (for TrimUI Brick / Brick Hammer / Smart Pro, use `/Tools/tg5040/Random Game Plus.pak/`).
+4. Confirm that `/Tools/<PLATFORM>/Random Game Plus.pak/launch.sh` exists directly inside that folder (not nested inside an extra subfolder).
+5. Safely eject the SD card, insert it into your handheld, and launch **`Tools > Random Game Plus`**.
+
+> [!IMPORTANT]
+> The installed folder name must end in `.pak` (for example, `Random Game Plus.pak`). If it appears as a nested folder under `Tools > Random Game Plus`, move its files up one level and make sure the folder ends with `.pak`.
+
+---
+
+## Building & Deploying from Source
 
 The core pak is a POSIX shell script (`launch.sh`) paired with prebuilt [`minui-presenter`](https://github.com/josegonzalez/minui-presenter) and [`minui-list`](https://github.com/josegonzalez/minui-list) binaries and an optional static C helper (`src/ra-helper`) for NextUI RetroAchievements support. If `ra-helper` isn't built or you're on MinUI, the pak still runs cleanly without RetroAchievements.
 
@@ -81,9 +96,9 @@ git clone https://github.com/CyberAly/minui-random-game-pak-plus.git
 cd minui-random-game-pak-plus
 ```
 
-### Step 2: Deploy Directly with `scripts/deploy.sh` (Recommended)
+### Step 2: Deploy Directly with `scripts/deploy.sh` (Recommended for Development)
 
-`scripts/deploy.sh` is the fastest way to build and install the pak onto your handheld. On its first run, it automatically downloads and caches the correct `minui-presenter` and `minui-list` binaries under `bin/<platform>/`, stages only the needed files (`launch.sh`, `pak.json`, and your platform's binaries), and copies them to `/Tools/<PLATFORM>/Random Game Plus.pak/` on your SD card.
+`scripts/deploy.sh` is the fastest way to build and install the pak onto your handheld from source. On its first run, it automatically downloads and caches the correct `minui-presenter` and `minui-list` binaries under `bin/<platform>/`, compiles `bin/<arch>/ra-helper` if a toolchain or Docker is available, stages only the needed files (`launch.sh`, `pak.json`, and your platform's binaries), and copies them to `/Tools/<PLATFORM>/Random Game Plus.pak/` on your SD card.
 
 > [!TIP]
 > By default, `scripts/deploy.sh` installs under `Tools > Random Game Plus` so it can sit alongside the original `Random Game` pak without overwriting it. Pass `--name "Random Game"` to any command below if you want to overwrite the original instead.
@@ -145,27 +160,24 @@ CLI flags always override values in `.deploy.env`. Other handy flags include `--
 
 ---
 
-### Alternative: Build a Standalone `.pak.zip` & Install Manually
+### Alternative: Build a Standalone `.pak.zip` Locally via `make`
 
-If you prefer a portable multi-platform `.pak.zip` archive (for manual SD card installation or sharing), use the `Makefile`:
+If you want to build your own portable multi-platform `.pak.zip` archive locally, use the `Makefile`:
 
-1. Download the `minui-presenter` and `minui-list` binaries for all supported platforms (or a single platform with `make bin/<PLATFORM>/minui-presenter bin/<PLATFORM>/minui-list`):
+1. Download `minui-presenter` and `minui-list` for all supported platforms and compile `bin/arm64/ra-helper` + `bin/arm/ra-helper`:
    ```sh
    make build
    ```
-2. Package the committed repository and binaries into `dist/Random Game.pak.zip`:
+2. Package the committed repository and binaries into `dist/Random Game Plus.pak.zip`:
    ```sh
-   RELEASE_VERSION=0.7.0-plus make release
+   RELEASE_VERSION=1.0.0 make release
    ```
    *(Note: `make release` archives `HEAD` and updates the `version` field in `pak.json`. Run `git checkout -- pak.json` afterwards if you want to keep your working tree clean.)*
 3. Install onto your SD card manually:
    - Mount your MinUI/NextUI SD card on your computer.
-   - Extract `dist/Random Game.pak.zip` into `/Tools/<PLATFORM>/Random Game.pak/` on the SD card.
-   - Confirm that `/Tools/<PLATFORM>/Random Game.pak/launch.sh`, `/Tools/<PLATFORM>/Random Game.pak/bin/<PLATFORM>/minui-presenter`, and `/Tools/<PLATFORM>/Random Game.pak/bin/<PLATFORM>/minui-list` exist.
-   - Safely eject the SD card, insert it into your handheld, and launch `Tools > Random Game`.
-
-> [!IMPORTANT]
-> The installed folder name must end in `.pak` (for example, `Random Game.pak`). If the pak appears as a nested folder under `Tools > Random Game`, rename the folder so it ends with `.pak`.
+   - Extract `dist/Random Game Plus.pak.zip` into `/Tools/<PLATFORM>/Random Game Plus.pak/` on the SD card.
+   - Confirm that `/Tools/<PLATFORM>/Random Game Plus.pak/launch.sh`, `/Tools/<PLATFORM>/Random Game Plus.pak/bin/<PLATFORM>/minui-presenter`, `/Tools/<PLATFORM>/Random Game Plus.pak/bin/<PLATFORM>/minui-list`, and `/Tools/<PLATFORM>/Random Game Plus.pak/bin/<ARCH>/ra-helper` exist.
+   - Safely eject the SD card, insert it into your handheld, and launch `Tools > Random Game Plus`.
 
 ## Troubleshooting & Debug Logs
 

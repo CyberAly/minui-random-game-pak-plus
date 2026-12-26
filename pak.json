@@ -1,10 +1,10 @@
 {
-  "name": "Random Game",
+  "name": "Random Game Plus",
   "type": "TOOL",
-  "description": "Randomly selects a game from the ROMs folder and launches it",
-  "author": "josegonzalez",
-  "repo_url": "https://github.com/josegonzalez/minui-random-game-pak",
-  "release_filename": "Random.Game.pak.zip",
+  "description": "Randomly selects a game from the ROMs folder with cover art preview, instant re-rolling, console and RetroAchievements filters, and hidden games management",
+  "author": "CyberAly",
+  "repo_url": "https://github.com/CyberAly/minui-random-game-pak-plus",
+  "release_filename": "Random.Game.Plus.pak.zip",
   "platforms": [
     "h700",
     "miyoomini",
