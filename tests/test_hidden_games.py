@@ -45,7 +45,7 @@ class SandboxEnv:
         if nextui:
             settings = self.sdcard / ".userdata" / "shared" / "minuisettings.txt"
             settings.parent.mkdir(parents=True, exist_ok=True)
-            settings.write_text("raEnable=1\nraAuthenticated=1\nraUsername=alice\nraToken=tok\n", encoding="utf-8")
+            settings.write_text("wifi=1\nraEnable=1\nraAuthenticated=1\nraUsername=alice\nraToken=tok\n", encoding="utf-8")
 
         (self.sdcard / ".userdata" / "shared" / ".minui").mkdir(parents=True, exist_ok=True)
 
