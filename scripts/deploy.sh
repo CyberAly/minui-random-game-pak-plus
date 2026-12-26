@@ -203,7 +203,7 @@ Options:
                                 for local on macOS, a bare volume name like
                                 NEXTUI resolves to /Volumes/NEXTUI)
   -n, --name <pak-name>         Target pak folder name without .pak
-                                (default: from pak.json, e.g. "Random Game";
+                                (default: "Random Game Plus";
                                 use e.g. "Random Game Dev" to test side-by-side)
   -H, --host, --ip <addr>       Device IP/hostname (required for --method ssh)
   -u, --user <user>             SSH username (default: root)
@@ -437,10 +437,7 @@ esac
 
 PLATFORM="$(resolve_platform "$DEPLOY_PLATFORM")"
 
-DEFAULT_PAK_NAME="$(read_pak_field name || true)"
-if [ -z "$DEFAULT_PAK_NAME" ]; then
-    DEFAULT_PAK_NAME="Random Game"
-fi
+DEFAULT_PAK_NAME="Random Game Plus"
 PAK_NAME="${DEPLOY_NAME:-$DEFAULT_PAK_NAME}"
 PAK_NAME="${PAK_NAME%.pak}"
 

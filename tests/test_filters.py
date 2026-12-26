@@ -418,6 +418,7 @@ def test_syntax_and_deploy_dry_run() -> None:
         check=True,
     )
     out = proc.stdout + proc.stderr
+    assert "/Tools/tg5040/Random Game Plus.pak" in out, out
     assert "bin/tg5040/minui-presenter" in out
     assert "bin/tg5040/minui-list" in out
     assert "bin/tg5040/minui-list-nextui" in out

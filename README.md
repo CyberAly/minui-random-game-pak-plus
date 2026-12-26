@@ -46,7 +46,7 @@ The original `minui-random-game.pak` picks a random file from `/Roms` and immedi
 
 ## Usage & Controls
 
-On your handheld, open `Tools > Random Game` (or whatever custom name you deployed it under). After a brief scan, a random game preview will appear:
+On your handheld, open `Tools > Random Game Plus` (or whatever custom name you deployed it under). After a brief scan, a random game preview will appear:
 
 | Button | Action |
 | --- | --- |
@@ -83,10 +83,10 @@ cd minui-random-game-pak-plus
 
 ### Step 2: Deploy Directly with `scripts/deploy.sh` (Recommended)
 
-`scripts/deploy.sh` is the fastest way to build and install the pak onto your handheld. On its first run, it automatically downloads and caches the correct `minui-presenter` and `minui-list` binaries under `bin/<platform>/`, stages only the needed files (`launch.sh`, `pak.json`, and your platform's binaries), and copies them to `/Tools/<PLATFORM>/Random Game.pak/` on your SD card.
+`scripts/deploy.sh` is the fastest way to build and install the pak onto your handheld. On its first run, it automatically downloads and caches the correct `minui-presenter` and `minui-list` binaries under `bin/<platform>/`, stages only the needed files (`launch.sh`, `pak.json`, and your platform's binaries), and copies them to `/Tools/<PLATFORM>/Random Game Plus.pak/` on your SD card.
 
 > [!TIP]
-> Want to try this alongside the original `Random Game` pak without overwriting it? Pass `--name "Random Game Plus"` to any command below to install it side-by-side under `Tools > Random Game Plus`.
+> By default, `scripts/deploy.sh` installs under `Tools > Random Game Plus` so it can sit alongside the original `Random Game` pak without overwriting it. Pass `--name "Random Game"` to any command below if you want to overwrite the original instead.
 
 #### Option A: USB via ADB (Easiest for TrimUI Brick / Smart Pro on NextUI)
 
